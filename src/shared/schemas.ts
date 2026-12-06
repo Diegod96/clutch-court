@@ -293,6 +293,7 @@ export type PublishedClaim = z.infer<typeof PublishedClaimSchema>;
 const DiagnosisMeta = {
   provider: ProviderSchema,
   modelId: z.string().min(1),
+  promptVersion: z.string().min(1).optional(),
   fallbackReason: FallbackReasonSchema.nullable(),
   refusalAttempts: Count,
 };

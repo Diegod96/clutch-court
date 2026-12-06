@@ -9,7 +9,12 @@ export default defineConfig({
           name: "node",
           environment: "node",
           include: ["tests/{shared,bake}/**/*.test.ts"],
-          env: { LANGSMITH_TRACING: "false" },
+          env: {
+            LANGSMITH_TRACING: "false",
+            LANGSMITH_TRACING_V2: "false",
+            LANGCHAIN_TRACING: "false",
+            LANGCHAIN_TRACING_V2: "false",
+          },
         },
       },
       {
