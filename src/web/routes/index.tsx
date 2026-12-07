@@ -1,0 +1,198 @@
+import { Link } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { GameIndexEntry } from "../../shared/schemas.js";
+import type { RevisionSnapshot } from "../data/revisionClient.js";
+import { useRevisionClient } from "../router.js";
+
+type Filter = "all" | "collapse" | "control";
+
+const FILTERS: readonly { id: Filter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "collapse", label: "Q4 Collapses" },
+  { id: "control", label: "Non-Collapse / Control" },
+];
+
+type LoadState =
+  | { status: "loading" }
+  | { status: "ready"; snapshot: RevisionSnapshot }
+  | { status: "error"; message: string };
+
+function sortGames(games: readonly GameIndexEntry[]): GameIndexEntry[] {
+  return [...games].sort(
+    (a, b) =>
+      Number(b.collapseDetected) - Number(a.collapseDetected) ||
+      b.peakQ4Lead - a.peakQ4Lead ||
+      b.gameDate.localeCompare(a.gameDate),
+  );
+}
+
+function KpiCard({ label, value, subtitle }: { label: string; value: number; subtitle?: string }) {
+  return (
+    <div className="card p-4">
+      <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">{label}</div>
+      <div className="mt-1 text-3xl font-semibold tabular-nums text-zinc-50">{value}</div>
+      {subtitle ? <div className="mt-1 text-xs text-zinc-500">{subtitle}</div> : null}
+    </div>
+  );
+}
+
+const badge = "rounded-full border px-2 py-0.5 text-[11px] font-medium";
+
+function StatusBadges({ game }: { game: GameIndexEntry }) {
+  if (game.collapseDetected) {
+    return (
+      <>
+        <span className={`${badge} border-amber-500/40 bg-amber-500/10 text-amber-300`}>
+          {`Q4 Collapse · Peak +${game.peakQ4Lead}`}
+        </span>
+        <span className={`${badge} border-emerald-500/40 bg-emerald-500/10 text-emerald-300`}>
+          {`${game.findingCount} Findings`}
+        </span>
+      </>
+    );
+  }
+  if (game.peakQ4Lead >= 5) {
+    return (
+      <span className={`${badge} border-slate-500/40 bg-slate-500/10 text-slate-300`}>
+        {`Peak +${game.peakQ4Lead} · Below T8`}
+      </span>
+    );
+  }
+  return (
+    <span className={`${badge} border-sky-500/40 bg-sky-500/10 text-sky-300`}>Control Game · 0 Findings</span>
+  );
+}
+
+function GameRow({ game }: { game: GameIndexEntry }) {
+  return (
+    <Link
+      to="/game/$gameId"
+      params={{ gameId: game.gameId }}
+      data-testid={`game-row-${game.gameId}`}
+      className="card flex flex-col gap-2 p-4 transition-colors hover:border-zinc-600 hover:bg-zinc-900 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="min-w-0">
+        <div className="font-mono text-sm font-semibold text-zinc-100">
+          {`${game.away.tricode} ${game.finalScoreAway} @ ${game.home.tricode} ${game.finalScoreHome}`}
+        </div>
+        <div className="mt-0.5 text-xs text-zinc-500">
+          {game.gameDate} · <span className="font-mono">{game.gameId}</span>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        <StatusBadges game={game} />
+      </div>
+    </Link>
+  );
+}
+
+export function CollapseExplorerPage() {
+  const client = useRevisionClient();
+  const [state, setState] = useState<LoadState>({ status: "loading" });
+  const [filter, setFilter] = useState<Filter>("all");
+  const [reloadToken, setReloadToken] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setState((prev) => (prev.status === "ready" ? prev : { status: "loading" }));
+    client
+      .loadIndex({ signal: controller.signal, force: reloadToken > 0 })
+      .then((snapshot) => {
+        if (!controller.signal.aborted) setState({ status: "ready", snapshot });
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
+      });
+    const unsubscribe = client.subscribe((snapshot) => {
+      if (!controller.signal.aborted) setState({ status: "ready", snapshot });
+    });
+    return () => {
+      controller.abort();
+      unsubscribe();
+    };
+  }, [client, reloadToken]);
+
+  const retry = useCallback(() => setReloadToken((n) => n + 1), []);
+
+  const games = state.status === "ready" ? state.snapshot.index.games : [];
+  const visible = useMemo(() => {
+    const filtered = games.filter((g) =>
+      filter === "all" ? true : filter === "collapse" ? g.collapseDetected : !g.collapseDetected,
+    );
+    return sortGames(filtered);
+  }, [games, filter]);
+
+  if (state.status === "loading") {
+    return <div className="card p-6 text-sm text-zinc-400">Loading revision index…</div>;
+  }
+  if (state.status === "error") {
+    return (
+      <div className="card border-rose-500/40 p-6" role="alert">
+        <h1 className="text-lg font-semibold text-rose-300">Couldn&apos;t load the game index</h1>
+        <p className="mt-1 text-sm text-zinc-400">{state.message}</p>
+        <button
+          type="button"
+          onClick={retry}
+          className="mt-4 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-sm hover:bg-zinc-700"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  const { manifest } = state.snapshot;
+  const collapseCount = games.filter((g) => g.collapseDetected).length;
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Collapse Explorer</h1>
+          <p className="text-sm text-zinc-400">Every baked game, ranked by how badly the Q4 lead slipped away.</p>
+        </div>
+        <div
+          data-testid="revision-meta"
+          className="rounded-md border border-zinc-800 bg-zinc-900/60 px-2.5 py-1 font-mono text-[11px] text-zinc-400"
+        >
+          {`rev ${manifest.revision} · latest ${manifest.latestGameDate}`}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <KpiCard label="Games Baked" value={games.length} />
+        <KpiCard label="Q4 Collapses" value={collapseCount} subtitle="≥ 8-pt Q4 lead blown (v1-T8)" />
+        <KpiCard label="stats.nba.com Calls" value={0} subtitle="Static revision-pinned JSON" />
+      </div>
+
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Filter games">
+        {FILTERS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            aria-pressed={filter === f.id}
+            onClick={() => setFilter(f.id)}
+            className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+              filter === f.id
+                ? "border-amber-400/60 bg-amber-400/15 text-amber-200"
+                : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500"
+            }`}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {visible.length === 0 ? (
+        <div className="card p-6 text-sm text-zinc-400">No games match this filter.</div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {visible.map((game) => (
+            <GameRow key={game.gameId} game={game} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
