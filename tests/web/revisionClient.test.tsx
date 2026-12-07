@@ -16,9 +16,11 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const readJson = (rel: string): unknown => JSON.parse(readFileSync(resolve(ROOT, rel), "utf8"));
 
 const BASE_MANIFEST = readJson("public/manifest.json") as Record<string, unknown>;
-const BASE_INDEX = readJson("public/revisions/2026-12-06-fixture01/index.json") as Record<string, unknown>;
-const BUNDLE_110 = readJson("public/revisions/2026-12-06-fixture01/games/0022600110.json");
-const BUNDLE_181 = readJson("public/revisions/2026-12-06-fixture01/games/0022600181.json");
+/** The committed DuckDB revision (regenerate with `pnpm fixtures:web`). */
+const FIXTURE_REVISION = BASE_MANIFEST.revision as string;
+const BASE_INDEX = readJson(`public/revisions/${FIXTURE_REVISION}/index.json`) as Record<string, unknown>;
+const BUNDLE_110 = readJson(`public/revisions/${FIXTURE_REVISION}/games/0022600110.json`);
+const BUNDLE_181 = readJson(`public/revisions/${FIXTURE_REVISION}/games/0022600181.json`);
 
 const G1 = "0022600110";
 const G2 = "0022600181";

@@ -4,10 +4,19 @@ import { readdir, readFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
+import type { BaseMessage } from "@langchain/core/messages";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { StructuredDiagnosisRunner } from "../../src/bake/ai/providers.js";
 import { BakeAbortError, BakeUsageError, type BakeCliOptions, type DiagnoseGameHook, parseBakeArgs, runBake } from "../../src/bake/cli.js";
 import { BakeSourceError, DATASETS, fetchLiveSources } from "../../src/bake/sources.js";
-import { type FindingId, GameBundleSchema, GameIndexSchema, ManifestSchema, type PublishedDiagnosis } from "../../src/shared/schemas.js";
+import {
+  type FindingId,
+  GameBundleSchema,
+  GameIndexSchema,
+  ManifestSchema,
+  type Provider,
+  type PublishedDiagnosis,
+} from "../../src/shared/schemas.js";
 import { BAKE_TIMEOUT, cleanupTempDirs, makeTempDir } from "./helpers.js";
 
 // Positive-fixture gate: optionally swap one default fixture dir for another while keeping "default fixtures" mode.
@@ -49,6 +58,28 @@ async function snapshot(dir: string): Promise<Record<string, string> | null> {
   await walk(dir, "");
   return out;
 }
+
+/** Offline runner: claims the first finding in the prompt's dossier JSON, citing its first eligible play. */
+function dossierRunner(provider: Provider): StructuredDiagnosisRunner & { calls: number } {
+  const runner = {
+    provider,
+    modelId: "offline-fake",
+    calls: 0,
+    async invoke(messages: BaseMessage[]) {
+      runner.calls++;
+      const { findings } = JSON.parse(String(messages[1]?.content)) as {
+        findings: { findingId: string; allowedTemplateIds: string[]; eligibleActionNumbers: number[] }[];
+      };
+      const f = findings[0];
+      if (!f) throw new Error("runner invoked without findings");
+      return { claims: [{ findingId: f.findingId, templateId: f.allowedTemplateIds[0], exampleActionNumbers: [f.eligibleActionNumbers[0]] }] };
+    },
+  };
+  return runner;
+}
+const dualRunners = () => [dossierRunner("anthropic"), dossierRunner("openai")] as const;
+const gameBundle = async (outDir: string, rev: string, gameId: string) =>
+  GameBundleSchema.parse(await readJson(join(outDir, "revisions", rev, "games", `${gameId}.json`)));
 
 const revisionsOnDisk = async (outDir: string) => (await readdir(join(outDir, "revisions"))).sort();
 
@@ -92,8 +123,18 @@ describe("parseBakeArgs", () => {
     });
   });
 
+  it("parses --ai-cache and --live-cache-dir", () => {
+    expect(parseBakeArgs(["--live", "--ai-cache=tmp/d.json", "--live-cache-dir", "tmp/raw"])).toEqual({
+      mode: "live",
+      noAi: false,
+      aiCachePath: "tmp/d.json",
+      liveCacheDir: "tmp/raw",
+    });
+  });
+
   it.each([
     [[]],
+    [["--fixtures", "--ai-cache"]],
     [["--fixtures", "--live"]],
     [["--fixtures", "--bogus"]],
     [["--fixtures", "--no-ai=1"]],
@@ -255,6 +296,76 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     expect(existsSync(deletedGame)).toBe(true);
     expect(GameBundleSchema.parse(await readJson(deletedGame)).gameId).toBe("0022600181");
   });
+
+  it("a clean runner seeds the AI cache from the published revision: zero AI calls and the same revision", async () => {
+    const published = await makeTempDir();
+    const a = await bake(published, [CONTROL]);
+    const first = dualRunners();
+    const b = await bake(published, [FLAGSHIP, CONTROL], {
+      noAi: false,
+      aiRunners: first,
+      aiCachePath: join(await makeTempDir(), "diagnoses.json"),
+    });
+    expect(first.map((x) => x.calls)).toEqual([1, 1]);
+    expect(b.previousRevision).toBe(a.revision);
+    const origin = await serve(published, () => false);
+
+    const out = await makeTempDir();
+    const freshCache = join(await makeTempDir(), "diagnoses.json");
+    const second = dualRunners();
+    const again = await bake(out, [FLAGSHIP, CONTROL], { noAi: false, aiRunners: second, aiCachePath: freshCache, prevOrigin: origin });
+    expect(second.map((x) => x.calls)).toEqual([0, 0]);
+    expect(again.aiCallsUsed).toBe(0);
+    expect(again.revision).toBe(b.revision);
+    expect(again.noOp).toBe(true);
+    expect(again.previousRevision).toBe(a.revision);
+    expect(await snapshot(join(out, "revisions"))).toEqual(await snapshot(join(published, "revisions")));
+    expect(existsSync(freshCache)).toBe(true);
+  });
+});
+
+describe("built-in AI diagnostician (offline dual-provider runners)", { timeout: BAKE_TIMEOUT }, () => {
+  it("diagnoses collapse games once per provider and spends nothing on games without findings", async () => {
+    const out = await makeTempDir();
+    const aiCachePath = join(await makeTempDir(), "diagnoses.json");
+    const [claude, gpt] = dualRunners();
+    const r = await runBake({ mode: "fixtures", aiRunners: [claude, gpt], aiCachePath, outDir: out, log: silent });
+    expect(r.aiCallsUsed).toBe(2);
+    expect([claude.calls, gpt.calls]).toEqual([1, 1]);
+    const flagship = await gameBundle(out, r.revision, "0022600110");
+    expect(flagship.collapseWindow.collapseDetected).toBe(true);
+    expect(flagship.diagnoses.map((d) => [d.status, d.provider, d.fallbackReason])).toEqual([
+      ["diagnosed", "anthropic", null],
+      ["diagnosed", "openai", null],
+    ]);
+    for (const gameId of ["0022600181", "0022600335"]) {
+      const b = await gameBundle(out, r.revision, gameId);
+      expect(b.dossier.findings).toHaveLength(0);
+      expect(b.diagnoses.map((d) => [d.status, d.provider])).toEqual([
+        ["insufficient_evidence", "anthropic"],
+        ["insufficient_evidence", "openai"],
+      ]);
+    }
+    expect(existsSync(aiCachePath)).toBe(true);
+  });
+
+  it("--max-ai-calls is one budget shared across providers: the second provider defers", async () => {
+    const out = await makeTempDir();
+    const aiCachePath = join(await makeTempDir(), "diagnoses.json");
+    const [claude, gpt] = dualRunners();
+    const r = await runBake({
+      ...parseBakeArgs(["--fixtures", "--max-ai-calls=1", `--fixture-dirs=${FLAGSHIP},${CONTROL}`, `--out=${out}`, `--ai-cache=${aiCachePath}`]),
+      aiRunners: [claude, gpt],
+      log: silent,
+    });
+    expect(r.aiCallsUsed).toBe(1);
+    expect([claude.calls, gpt.calls]).toEqual([1, 0]);
+    const flagship = await gameBundle(out, r.revision, "0022600110");
+    expect(flagship.diagnoses.map((d) => [d.provider, d.fallbackReason])).toEqual([
+      ["anthropic", null],
+      ["openai", "BUDGET_DEFERRED"],
+    ]);
+  });
 });
 
 describe("fetchLiveSources SHA-256 verification", () => {
@@ -313,6 +424,20 @@ describe("abort gates (zero writes)", { timeout: BAKE_TIMEOUT }, () => {
     const allowed = await bake(out, [FLAGSHIP], { allowRegressions: ["0022600181"] });
     expect(allowed.previousRevision).toBe(a.revision);
     expect(allowed.index.games.map((g) => g.gameId)).toEqual(["0022600110"]);
+  });
+
+  it("a regression aborts before any AI spend (zero runner calls, no cache write)", async () => {
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const before = await snapshot(out);
+    const aiCachePath = join(await makeTempDir(), "diagnoses.json");
+    const runners = dualRunners();
+    const err = await bake(out, [FLAGSHIP], { noAi: false, aiRunners: runners, aiCachePath }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BakeAbortError);
+    expect((err as BakeAbortError).reasons).toEqual(["regression: published game 0022600181 is now missing"]);
+    expect(runners.map((x) => x.calls)).toEqual([0, 0]);
+    expect(existsSync(aiCachePath)).toBe(false);
+    expect(await snapshot(out)).toEqual(before);
   });
 
   it("quarantine rate > 2% aborts with zero files written (fresh and existing output dirs)", async () => {

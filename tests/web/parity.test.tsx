@@ -20,7 +20,9 @@ import { HALF_COURT_ZONES, renderClaimFromDossier, summarizeShots } from "../../
 import { createAppRouter } from "../../src/web/router.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
-const GAMES = resolve(ROOT, "public/revisions/2026-12-06-fixture01/games");
+/** The committed DuckDB revision, read from public/manifest.json (regenerate with `pnpm fixtures:web`). */
+const REVISION = (JSON.parse(readFileSync(resolve(ROOT, "public/manifest.json"), "utf8")) as { revision: string }).revision;
+const GAMES = resolve(ROOT, "public/revisions", REVISION, "games");
 const loadBundle = (gameId: string): GameBundle =>
   GameBundleSchema.parse(JSON.parse(readFileSync(resolve(GAMES, `${gameId}.json`), "utf8")));
 
@@ -40,8 +42,6 @@ const findingMetric = (id: string) => {
   if (!finding || finding.metric.kind !== "rate") throw new Error(`missing rate finding ${id}`);
   return finding.metric;
 };
-
-const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
 
 // ---------- React harness ----------
 
@@ -81,7 +81,7 @@ const byTestId = (el: ParentNode, id: string) => el.querySelector(`[data-testid=
 describe("client vs dossier shot parity (0022600110)", () => {
   it("resolves the default window to the detected Collapse Window", () => {
     expect(bundle.collapseWindow.collapseDetected).toBe(true);
-    expect(bundle.plays[startIdx]?.actionNumber).toBe(532);
+    expect(bundle.plays[startIdx]?.actionNumber).toBe(530);
     expect(bundle.plays[endIdx]?.actionNumber).toBe(807);
     expect(bundle.dossier.teamId).toBe(loserTeamId);
   });
@@ -98,8 +98,9 @@ describe("client vs dossier shot parity (0022600110)", () => {
     expect(base.zones.rim.fga).toBe(metric.baseline.numerator);
     expect(base.eligibleHalfCourtFga).toBe(metric.baseline.denominator);
     expect(win.zones.rim.share).not.toBeNull();
-    expect(round4(win.zones.rim.share ?? Number.NaN)).toBe(metric.window.value);
-    expect(round4(base.zones.rim.share ?? Number.NaN)).toBe(metric.baseline.value);
+    // DuckDB stores unrounded ratios (numerator / denominator).
+    expect(win.zones.rim.share ?? Number.NaN).toBeCloseTo(metric.window.value ?? Number.NaN, 12);
+    expect(base.zones.rim.share ?? Number.NaN).toBeCloseTo(metric.baseline.value ?? Number.NaN, 12);
     expect(win.excludedHeaveCount + win.unknownCoordCount).toBe(0);
   });
 
@@ -116,8 +117,8 @@ describe("client vs dossier shot parity (0022600110)", () => {
     expect([metric.baseline.numerator, metric.baseline.denominator]).toEqual([10, 29]);
     expect(win).toEqual({ fgm: metric.window.numerator, fga: metric.window.denominator });
     expect(base).toEqual({ fgm: metric.baseline.numerator, fga: metric.baseline.denominator });
-    expect(round4(win.fgm / win.fga)).toBe(metric.window.value);
-    expect(round4(base.fgm / base.fga)).toBe(metric.baseline.value);
+    expect(win.fgm / win.fga).toBeCloseTo(metric.window.value ?? Number.NaN, 12);
+    expect(base.fgm / base.fga).toBeCloseTo(metric.baseline.value ?? Number.NaN, 12);
   });
 });
 
@@ -309,7 +310,7 @@ describe("DiagnosisPanel", () => {
     expect(tab(el, "GPT")?.getAttribute("aria-selected")).toBe("false");
     expect(byTestId(el, "claim-card-rim_share_drop")).not.toBeNull();
     expect(el.textContent).toContain("claude-sonnet-5-5");
-    expect(byTestId(el, "diagnosis-scope-pill")?.textContent).toBe("Scope: Collapse window · Q4 11:04 – OT 0:00");
+    expect(byTestId(el, "diagnosis-scope-pill")?.textContent).toBe("Scope: Collapse window · Q4 11:09 – OT 0:00");
 
     await act(async () => {
       tab(el, "GPT")?.click();
@@ -320,7 +321,7 @@ describe("DiagnosisPanel", () => {
       mounted?.root.render(<DiagnosisPanel {...baseProps} bundle={bundle} provider="openai" onProviderChange={onProviderChange} />);
     });
     expect(tab(el, "GPT")?.getAttribute("aria-selected")).toBe("true");
-    expect(el.textContent).toContain("gpt-5.2");
+    expect(el.textContent).toContain("gpt-5.4");
     const firstCard = el.querySelector('[data-testid^="claim-card-"]');
     expect(firstCard?.getAttribute("data-testid")).toBe("claim-card-three_point_cold_spell");
 
