@@ -403,7 +403,8 @@ export type GameBundle = z.infer<typeof GameBundleSchema>;
 export function parseRawSearch(searchStr: string): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const [k, v] of new URLSearchParams(searchStr)) {
-    const prev = out[k];
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    const prev = Object.hasOwn(out, k) ? out[k] : undefined;
     out[k] = prev === undefined ? v : Array.isArray(prev) ? [...prev, v] : [prev, v];
   }
   return out;
@@ -443,3 +444,284 @@ export const FilmRoomSearchSchema = z.object({
   provider: ProviderSchema.catch("anthropic"),
 });
 export type FilmRoomSearch = z.infer<typeof FilmRoomSearchSchema>;
+
+// ---------- Slice 2: season shot profiles (hexbin + EB shrinkage) ----------
+
+export const BaselineVersionSchema = z.literal("v2-hex15-eb15");
+export type BaselineVersion = z.infer<typeof BaselineVersionSchema>;
+
+export const HalfCourtZoneSchema = z.enum(["rim", "non_rim_paint", "midrange", "corner_3", "above_break_3"]);
+export type HalfCourtZone = z.infer<typeof HalfCourtZoneSchema>;
+
+export const SeasonSplitSchema = z.enum(["all", "q4", "clutch"]);
+export type SeasonSplit = z.infer<typeof SeasonSplitSchema>;
+
+const Tricode = z.string().regex(/^[A-Z]{2,4}$/);
+const PositiveInt = z.number().int().positive();
+
+/** One pointy-top axial hex cell; `expectedPts` is the shot-mix-weighted league expectation (4 dp). */
+export const HexBinRecordSchema = z
+  .object({
+    q: z.number().int(),
+    r: z.number().int(),
+    fga: PositiveInt,
+    fgm: Count,
+    pts: Count,
+    twoFga: Count,
+    threeFga: Count,
+    expectedPts: z.number().nonnegative(),
+  })
+  .superRefine((b, ctx) => {
+    if (b.fgm > b.fga) ctx.addIssue({ code: "custom", path: ["fgm"], message: "fgm must be <= fga" });
+    if (b.twoFga + b.threeFga !== b.fga) {
+      ctx.addIssue({ code: "custom", path: ["twoFga"], message: "twoFga + threeFga must equal fga" });
+    }
+    const minPts = 2 * b.fgm + Math.max(0, b.fgm - b.twoFga);
+    const maxPts = 2 * b.fgm + Math.min(b.fgm, b.threeFga);
+    if (b.pts < minPts || b.pts > maxPts) {
+      ctx.addIssue({ code: "custom", path: ["pts"], message: `pts must be within [${minPts}, ${maxPts}]` });
+    }
+    const maxExpected = b.twoFga * 2 + b.threeFga * 3;
+    if (b.expectedPts > maxExpected) {
+      ctx.addIssue({ code: "custom", path: ["expectedPts"], message: `expectedPts must be <= ${maxExpected}` });
+    }
+  });
+export type HexBinRecord = z.infer<typeof HexBinRecordSchema>;
+
+export const ZoneSplitSummarySchema = z
+  .object({
+    zone: HalfCourtZoneSchema,
+    fga: Count,
+    fgm: Count,
+    pts: Count,
+    share: z.number().min(0).max(1).nullable(),
+    fgPct: z.number().min(0).max(1).nullable(),
+    pps: z.number().min(0).max(3).nullable(),
+  })
+  .superRefine((zRow, ctx) => {
+    if (zRow.fgm > zRow.fga) ctx.addIssue({ code: "custom", path: ["fgm"], message: "fgm must be <= fga" });
+    if (zRow.pts < zRow.fgm * 2 || zRow.pts > zRow.fgm * 3) {
+      ctx.addIssue({ code: "custom", path: ["pts"], message: "pts must be within [fgm * 2, fgm * 3]" });
+    }
+    if ((zRow.fga === 0) !== (zRow.fgPct === null)) {
+      ctx.addIssue({ code: "custom", path: ["fgPct"], message: "fgPct must be null iff fga === 0" });
+    }
+    if ((zRow.fga === 0) !== (zRow.pps === null)) {
+      ctx.addIssue({ code: "custom", path: ["pps"], message: "pps must be null iff fga === 0" });
+    }
+  });
+export type ZoneSplitSummary = z.infer<typeof ZoneSplitSummarySchema>;
+
+/** `totalFga` counts every FGA (heaves and unknown-location shots included); zone shares use half-court FGA only. */
+export const SeasonShotSplitDataSchema = z
+  .object({
+    totalFga: Count,
+    totalFgm: Count,
+    totalPts: Count,
+    heaveCount: Count,
+    unknownCoordCount: Count,
+    zones: z.array(ZoneSplitSummarySchema).length(5),
+    bins: z.array(HexBinRecordSchema),
+  })
+  .superRefine((s, ctx) => {
+    if (s.totalFgm > s.totalFga) {
+      ctx.addIssue({ code: "custom", path: ["totalFgm"], message: "totalFgm must be <= totalFga" });
+    }
+    if (s.totalPts < s.totalFgm * 2 || s.totalPts > s.totalFgm * 3) {
+      ctx.addIssue({ code: "custom", path: ["totalPts"], message: "totalPts must be within [totalFgm * 2, totalFgm * 3]" });
+    }
+    const canonicalZones = HalfCourtZoneSchema.options;
+    let zoneFga = 0;
+    let zoneFgm = 0;
+    let zonePts = 0;
+    s.zones.forEach((zRow, i) => {
+      if (zRow.zone !== canonicalZones[i]) {
+        ctx.addIssue({ code: "custom", path: ["zones", i, "zone"], message: `expected zone "${canonicalZones[i]}"` });
+      }
+      zoneFga += zRow.fga;
+      zoneFgm += zRow.fgm;
+      zonePts += zRow.pts;
+    });
+    if (zoneFga + s.heaveCount + s.unknownCoordCount !== s.totalFga) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["totalFga"],
+        message: "sum(zones.fga) + heaveCount + unknownCoordCount must equal totalFga",
+      });
+    }
+    if (zoneFgm > s.totalFgm) {
+      ctx.addIssue({ code: "custom", path: ["totalFgm"], message: "sum(zones.fgm) must be <= totalFgm" });
+    }
+    if (zonePts > s.totalPts) {
+      ctx.addIssue({ code: "custom", path: ["totalPts"], message: "sum(zones.pts) must be <= totalPts" });
+    }
+    s.zones.forEach((zRow, i) => {
+      if ((zoneFga === 0) !== (zRow.share === null)) {
+        ctx.addIssue({ code: "custom", path: ["zones", i, "share"], message: "share must be null iff half-court fga === 0" });
+      }
+    });
+    if (!distinct(s.bins.map((b) => `${b.q},${b.r}`))) {
+      ctx.addIssue({ code: "custom", path: ["bins"], message: "duplicate (q, r) hex bin" });
+    }
+    const binFga = s.bins.reduce((n, b) => n + b.fga, 0);
+    const binFgm = s.bins.reduce((n, b) => n + b.fgm, 0);
+    const binPts = s.bins.reduce((n, b) => n + b.pts, 0);
+    if (binFga !== zoneFga || binFgm !== zoneFgm || binPts !== zonePts) {
+      ctx.addIssue({ code: "custom", path: ["bins"], message: "bin totals must match half-court zone totals" });
+    }
+  });
+export type SeasonShotSplitData = z.infer<typeof SeasonShotSplitDataSchema>;
+
+export const SeasonSplitsRecordSchema = z.object({
+  all: SeasonShotSplitDataSchema,
+  q4: SeasonShotSplitDataSchema,
+  clutch: SeasonShotSplitDataSchema,
+});
+export type SeasonSplitsRecord = z.infer<typeof SeasonSplitsRecordSchema>;
+
+export const SplitCountsSummarySchema = z
+  .object({ fga: Count, fgm: Count, pts: Count })
+  .superRefine((c, ctx) => {
+    if (c.fgm > c.fga) ctx.addIssue({ code: "custom", path: ["fgm"], message: "fgm must be <= fga" });
+    if (c.pts < c.fgm * 2 || c.pts > c.fgm * 3) {
+      ctx.addIssue({ code: "custom", path: ["pts"], message: "pts must be within [fgm * 2, fgm * 3]" });
+    }
+  });
+export type SplitCountsSummary = z.infer<typeof SplitCountsSummarySchema>;
+
+const SplitCountsRecordSchema = z.object({
+  all: SplitCountsSummarySchema,
+  q4: SplitCountsSummarySchema,
+  clutch: SplitCountsSummarySchema,
+});
+
+export const TeamBaselineSummarySchema = z.object({
+  teamId: PositiveInt,
+  tricode: Tricode,
+  games: PositiveInt,
+  splits: SplitCountsRecordSchema,
+});
+export type TeamBaselineSummary = z.infer<typeof TeamBaselineSummarySchema>;
+
+export const PlayerBaselineIndexEntrySchema = z
+  .object({
+    personId: PositiveInt,
+    playerName: z.string().min(1),
+    teamTricodes: z.array(Tricode).min(1),
+    primaryTricode: Tricode,
+    splits: SplitCountsRecordSchema,
+  })
+  .superRefine((p, ctx) => {
+    if (!distinct(p.teamTricodes)) {
+      ctx.addIssue({ code: "custom", path: ["teamTricodes"], message: "teamTricodes must be distinct" });
+    }
+    if (!p.teamTricodes.includes(p.primaryTricode)) {
+      ctx.addIssue({ code: "custom", path: ["primaryTricode"], message: "primaryTricode must appear in teamTricodes" });
+    }
+  });
+export type PlayerBaselineIndexEntry = z.infer<typeof PlayerBaselineIndexEntrySchema>;
+
+const ZoneFgRate = z.number().min(0).max(1);
+
+/** Explicit 5-key object so the inferred type stays a non-optional `Record<HalfCourtZone, number>`. */
+export const LeagueZonePriorsSchema = z.object({
+  rim: ZoneFgRate,
+  non_rim_paint: ZoneFgRate,
+  midrange: ZoneFgRate,
+  corner_3: ZoneFgRate,
+  above_break_3: ZoneFgRate,
+});
+export type LeagueZonePriors = z.infer<typeof LeagueZonePriorsSchema>;
+
+/** `baselines.json` */
+export const SeasonBaselinesSchema = z
+  .object({
+    revision: z.string().min(1),
+    schemaVersion: z.number().int().positive(),
+    baselineVersion: BaselineVersionSchema,
+    hexRadius: z.literal(15),
+    ebPriorStrength: z.literal(15),
+    gameCount: Count,
+    leagueZonePriors: LeagueZonePriorsSchema,
+    league: SeasonSplitsRecordSchema,
+    teams: z.array(TeamBaselineSummarySchema),
+    players: z.array(PlayerBaselineIndexEntrySchema),
+  })
+  .superRefine((b, ctx) => {
+    if (!distinct(b.teams.map((t) => t.teamId))) {
+      ctx.addIssue({ code: "custom", path: ["teams"], message: "duplicate teamId in teams" });
+    }
+    if (!distinct(b.teams.map((t) => t.tricode))) {
+      ctx.addIssue({ code: "custom", path: ["teams"], message: "duplicate tricode in teams" });
+    }
+    if (!distinct(b.players.map((p) => p.personId))) {
+      ctx.addIssue({ code: "custom", path: ["players"], message: "duplicate personId in players" });
+    }
+    const knownTeams = new Set(b.teams.map((t) => t.tricode));
+    b.players.forEach((p, pi) => {
+      p.teamTricodes.forEach((tri, ti) => {
+        if (!knownTeams.has(tri)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["players", pi, "teamTricodes", ti],
+            message: `unknown team tricode "${tri}"`,
+          });
+        }
+      });
+    });
+  });
+export type SeasonBaselines = z.infer<typeof SeasonBaselinesSchema>;
+
+export const PlayerShotProfileSchema = z.object({
+  personId: PositiveInt,
+  playerName: z.string().min(1),
+  splits: SeasonSplitsRecordSchema,
+});
+export type PlayerShotProfile = z.infer<typeof PlayerShotProfileSchema>;
+
+/** `teams/<TRICODE>.json` */
+export const TeamShotProfileSchema = z
+  .object({
+    revision: z.string().min(1),
+    schemaVersion: z.number().int().positive(),
+    baselineVersion: BaselineVersionSchema,
+    hexRadius: z.literal(15),
+    ebPriorStrength: z.literal(15),
+    teamId: PositiveInt,
+    tricode: Tricode,
+    games: PositiveInt,
+    splits: SeasonSplitsRecordSchema,
+    players: z.array(PlayerShotProfileSchema),
+  })
+  .superRefine((t, ctx) => {
+    if (!distinct(t.players.map((p) => p.personId))) {
+      ctx.addIssue({ code: "custom", path: ["players"], message: "duplicate personId in team players" });
+    }
+  });
+export type TeamShotProfile = z.infer<typeof TeamShotProfileSchema>;
+
+// ---------- Shot Explorer URL search params ----------
+
+export const ShotExplorerScopeSchema = z.enum(["league", "team", "player"]);
+export type ShotExplorerScope = z.infer<typeof ShotExplorerScopeSchema>;
+
+export const ShotExplorerMetricSchema = z.enum(["pps", "efg"]);
+export type ShotExplorerMetric = z.infer<typeof ShotExplorerMetricSchema>;
+
+/** TanStack Router `validateSearch`: malformed or repeated params degrade to safe defaults, never throw. */
+export const ShotExplorerSearchSchema = z.object({
+  scope: ShotExplorerScopeSchema.catch("league"),
+  team: Tricode.optional().catch(undefined),
+  player: PositiveIntSearchParam,
+  split: SeasonSplitSchema.catch("all"),
+  metric: ShotExplorerMetricSchema.catch("pps"),
+  minFga: PositiveIntSearchParam.pipe(z.number().max(100).optional()).catch(undefined),
+});
+export type ShotExplorerSearch = z.infer<typeof ShotExplorerSearchSchema>;
+
+/** Accepts a raw query string (`?a=1&a=2` keeps repeats as arrays) or an already-parsed search object. */
+export function parseShotExplorerSearch(raw: string | Readonly<Record<string, unknown>>): ShotExplorerSearch {
+  const input = typeof raw === "string" ? parseRawSearch(raw) : raw;
+  const result = ShotExplorerSearchSchema.safeParse(input);
+  return result.success ? result.data : ShotExplorerSearchSchema.parse({});
+}
