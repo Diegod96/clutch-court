@@ -1,0 +1,83 @@
+name: Nightly Bake
+
+on:
+  schedule:
+    - cron: "0 11 * * *"
+  workflow_dispatch:
+    inputs:
+      max_ai_calls:
+        description: "Maximum AI diagnostic calls for this bake"
+        type: string
+        default: "50"
+      no_ai:
+        description: "Skip AI diagnostics entirely"
+        type: boolean
+        default: false
+      allow_regressions:
+        description: "Comma-separated game IDs allowed to regress"
+        type: string
+        default: ""
+
+concurrency:
+  group: clutchcourt-publish
+  cancel-in-progress: false
+
+jobs:
+  bake-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Clear committed fixture bundle before live restore
+        run: rm -rf public/manifest.json public/revisions
+
+      - name: Restore prior revision & AI cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/clutchcourt
+            public/manifest.json
+            public/revisions
+          key: clutchcourt-bake-${{ github.run_id }}
+          restore-keys: clutchcourt-bake-
+
+      - name: Bake
+        env:
+          MAX_AI_CALLS: ${{ inputs.max_ai_calls || '50' }}
+          NO_AI: ${{ inputs.no_ai && 'true' || 'false' }}
+          ALLOW_REGRESSIONS: ${{ inputs.allow_regressions }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+          LANGSMITH_TRACING: ${{ secrets.LANGSMITH_API_KEY != '' && 'true' || 'false' }}
+          LANGCHAIN_CALLBACKS_BACKGROUND: "false"
+          SITE_URL: ${{ vars.CLUTCHCOURT_SITE_URL }}
+        run: |
+          args=(--live "--max-ai-calls=${MAX_AI_CALLS}" --ai-cache=.cache/clutchcourt/diagnoses.json)
+          if [ -n "$SITE_URL" ]; then
+            args+=("--prev-origin=${SITE_URL}")
+          else
+            echo "::notice::CLUTCHCOURT_SITE_URL not set; running first-deploy / cache-only baseline."
+          fi
+          if [ "$NO_AI" = "true" ]; then args+=(--no-ai); fi
+          if [ -n "$ALLOW_REGRESSIONS" ]; then args+=("--allow-regressions=${ALLOW_REGRESSIONS}"); fi
+          pnpm bake "${args[@]}"
+
+      - run: pnpm build
+
+      - name: Verify dist
+        id: verify
+        run: node scripts/verify-dist.mjs
+
+      - name: Deploy to Cloudflare Workers Static Assets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          REV: ${{ steps.verify.outputs.revision }}
+        run: pnpm exec wrangler deploy --message "rev $REV"

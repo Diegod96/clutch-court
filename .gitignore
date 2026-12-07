@@ -30,3 +30,10 @@ tmp/
 .DS_Store
 .idea/
 .claude/
+
+# Wrangler local cache
+.wrangler/
+
+# Playwright artifacts
+test-results/
+playwright-report/

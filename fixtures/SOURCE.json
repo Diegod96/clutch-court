@@ -1,0 +1,370 @@
+{
+  "note": "Provenance snapshot only; upstream overwrites daily",
+  "republishStatus": "complete",
+  "checkedAtUtc": "2026-12-06T21:41:55Z",
+  "license": "CC BY 4.0 — sportsdataverse/hoopR-nba-stats-data via sportsdataverse/sportsdataverse-data",
+  "rowOrder": "ORDER BY file_row_number (upstream physical order)",
+  "releases": {
+    "pbp": {
+      "tag": "nba_stats_pbp",
+      "url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/nba_stats_pbp/nba_play_by_play_2027.parquet",
+      "updatedAt": "2026-12-06T15:17:41Z",
+      "sizeBytes": 5512225,
+      "sha256": "ae4ed021626e92144e69f7e68b99d4242ec601548738723f4864d98290dba0fa",
+      "columns": [
+        "season",
+        "game_id",
+        "order_index",
+        "action_number",
+        "period",
+        "clock",
+        "seconds_remaining",
+        "score_home",
+        "score_away",
+        "points_total",
+        "team_id",
+        "team_tricode",
+        "location",
+        "person_id",
+        "player_name",
+        "player_name_i",
+        "x_legacy",
+        "y_legacy",
+        "shot_distance",
+        "shot_result",
+        "is_field_goal",
+        "shot_value",
+        "description",
+        "action_type",
+        "sub_type",
+        "is_made_shot",
+        "is_missed_shot",
+        "is_free_throw",
+        "is_turnover",
+        "is_substitution"
+      ]
+    },
+    "lineups": {
+      "tag": "nba_stats_game_lineups",
+      "url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/nba_stats_game_lineups/nba_lineups_2027.parquet",
+      "updatedAt": "2026-12-06T15:18:11Z",
+      "sizeBytes": 288116,
+      "sha256": "7b251ba4fd7a66ad4695cbbb3c3f10e57d58ec8bc37b9c0448e1e57de12678b3",
+      "columns": [
+        "season",
+        "game_id",
+        "action_number",
+        "period",
+        "home_player_1",
+        "home_player_2",
+        "home_player_3",
+        "home_player_4",
+        "home_player_5",
+        "away_player_1",
+        "away_player_2",
+        "away_player_3",
+        "away_player_4",
+        "away_player_5"
+      ]
+    },
+    "possessions": {
+      "tag": "nba_stats_possessions",
+      "url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/nba_stats_possessions/nba_possessions_2027.parquet",
+      "updatedAt": "2026-12-06T15:18:05Z",
+      "sizeBytes": 1270268,
+      "sha256": "0c319c95fbf226e4473822fd908264d8841b6bdd22ededb6cf9b9d61d31075c6",
+      "columns": [
+        "game_id",
+        "period",
+        "possession_number",
+        "offense_team_id",
+        "defense_team_id",
+        "start_order_index",
+        "end_order_index",
+        "points",
+        "tov",
+        "count_as_possession",
+        "lineup_source"
+      ]
+    }
+  },
+  "sharedPbpLineupColumns": [
+    "game_id",
+    "action_number",
+    "period",
+    "season"
+  ],
+  "games": [
+    {
+      "dir": "fixtures/flagship-collapse",
+      "gameId": "0022600110",
+      "note": "NOP @ DEN, OT, peak Q4 lead +19, 135-141",
+      "rowCounts": {
+        "pbp": 587,
+        "lineups": 587,
+        "possessions": 233
+      },
+      "orderedRowSha256": {
+        "pbp": "9abd8fdf94f0d941eed8c0c58f1d377773107cc0e12849ac4daa80950436df90",
+        "lineups": "79580da123761a1705273eea1c1663840c503150d9314c5e416e9ee90871a7a0",
+        "possessions": "d31e31beb8f9d3594de3ff002374ba172cc734f580988c3f57121431bd51d9c6"
+      }
+    },
+    {
+      "dir": "fixtures/boundary-peak7",
+      "gameId": "0022600335",
+      "note": "MIN @ LAC, peak Q4 lead +7, 124-122",
+      "rowCounts": {
+        "pbp": 515,
+        "lineups": 515,
+        "possessions": 208
+      },
+      "orderedRowSha256": {
+        "pbp": "d6f11f9e53963f093e08d4282acb37d20ac2571a7cbd58fe548f3d1bf479d92c",
+        "lineups": "679efa85cf85c3bb9bd9f339472e3dcbe0b158b5a7bc97e1cf8dbe76c55d52e2",
+        "possessions": "a19473e5d19977a5c33f4baab08fa89317d1230450b1b59aa2aba6953ada5c89"
+      }
+    },
+    {
+      "dir": "fixtures/control-game",
+      "gameId": "0022600181",
+      "note": "MIN @ HOU, control game, 0 findings, 117-107",
+      "rowCounts": {
+        "pbp": 525,
+        "lineups": 525,
+        "possessions": 194
+      },
+      "orderedRowSha256": {
+        "pbp": "91bf5b9fd8aa8cbc3c5277eeeadaa112a0466887ecfbc8f3e9c0e320ad1b5597",
+        "lineups": "4f5e7d117d053514c2c5487390cbf2fce12eb98a1d0c25a57c47cf6b2b18a475",
+        "possessions": "bd0ac29cbe8eaea54a7788b88fe132c914a8d96bf0f019facb236563f16647ef"
+      }
+    },
+    {
+      "dir": "fixtures/synthetic-base",
+      "gameId": "0022600203",
+      "note": "LAL @ ATL, clean regulation, 28 steals & 12 blocks, 0 drift",
+      "rowCounts": {
+        "pbp": 499,
+        "lineups": 499,
+        "possessions": 205
+      },
+      "orderedRowSha256": {
+        "pbp": "e005c5406d986052325454b7777ee63138d99c230a7f19b069f1b50b457eb04f",
+        "lineups": "a5bfb2982f152a593a473ef9af04ea54770da0bd8b554420d4bc4e350dab72d4",
+        "possessions": "e11012a86f0abe0846e108012ab3a0ec17891d401d045f6b2bd9f27dcfe7982e"
+      }
+    }
+  ],
+  "syntheticAnomalies": [
+    {
+      "dir": "fixtures/synthetic-anomalies/duplicate-player-stint",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "lineups: home_player_2 := home_player_1 on every row of the first contiguous Q4 stint",
+      "details": {
+        "fileRowStart": 376,
+        "fileRowEndExclusive": 397,
+        "rows": 21,
+        "actionNumberMin": 526,
+        "actionNumberMax": 554
+      },
+      "expected": {
+        "stintVerified": false,
+        "behavior": "<5 distinct home players -> stint quarantined (verified: false), hatched gap in UI"
+      }
+    },
+    {
+      "dir": "fixtures/synthetic-anomalies/steal-lineup-conflict",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "lineups: away_player_5 := another away player on the first secondary STEAL row only",
+      "details": {
+        "fileRow": 8,
+        "actionNumber": 14,
+        "awayPlayer5Before": 1631222,
+        "awayPlayer5After": 1629012
+      },
+      "expected": {
+        "lineupConflict": true,
+        "stintSplit": false,
+        "behavior": "parent lineup stays canonical; secondary row flagged lineupConflict: true"
+      }
+    },
+    {
+      "dir": "fixtures/synthetic-anomalies/upstream-score-drift",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "pbp: score_home string decremented by 2 on the first Q4 home +1 scoring row (non-monotonic upstream score)",
+      "details": {
+        "fileRow": 403,
+        "actionNumber": 561,
+        "priorScoreHome": 94,
+        "scoreHomeBefore": 95,
+        "scoreHomeAfter": 93
+      },
+      "expected": {
+        "upstreamScoreDriftCountGt": 0,
+        "eventScoreReconcilesWithPossessions": true,
+        "behavior": "event-semantic running score unaffected; drift disclosed"
+      }
+    },
+    {
+      "dir": "fixtures/synthetic-anomalies/blocked-heave",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "pbp: parent Missed Shot of the first BLOCK pair := Heave (is_field_goal=0, shot_value=0, x_legacy=0, y_legacy=0)",
+      "details": {
+        "parentFileRow": 15,
+        "blockFileRow": 16,
+        "actionNumber": 27
+      },
+      "expected": {
+        "behavior": "X2: blocked heave folds BLOCK onto a non-FG Heave parent; excluded from shot-zone FG%"
+      }
+    }
+  ],
+  "negativeFixtures": [
+    {
+      "dir": "fixtures/negative/shifted-row",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "lineups: swap physical order of the first adjacent row pair with distinct action_number",
+      "details": {
+        "swappedFileRows": [
+          0,
+          1
+        ]
+      },
+      "expected": {
+        "code": "PAIRING_MISMATCH"
+      }
+    },
+    {
+      "dir": "fixtures/negative/dropped-row",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "lineups: delete the last row",
+      "details": {
+        "droppedFileRow": 498
+      },
+      "expected": {
+        "code": "PAIRING_ROW_COUNT_MISMATCH"
+      }
+    },
+    {
+      "dir": "fixtures/negative/same-key-primary-swap",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "pbp+lineups: second childless Q1 primary row with a different lineup takes the action_number of the first childless Q1 primary row",
+      "details": {
+        "period": 1,
+        "fileRowA": 0,
+        "fileRowB": 47,
+        "sharedActionNumber": 2,
+        "originalActionNumberB": 67
+      },
+      "expected": {
+        "code": "LINEUP_SWAP_AMBIGUITY"
+      }
+    },
+    {
+      "dir": "fixtures/negative/missing-game",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "lineups: 0 rows with identical schema (pbp + possessions intact)",
+      "details": {
+        "lineupsRows": 0
+      },
+      "expected": {
+        "classification": "pending"
+      }
+    },
+    {
+      "dir": "fixtures/negative/null-key",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "pbp+lineups: action_number := NULL on the first Q2 row",
+      "details": {
+        "fileRow": 127,
+        "originalActionNumber": 177
+      },
+      "expected": {
+        "code": "PAIRING_NULL_KEY"
+      }
+    },
+    {
+      "dir": "fixtures/negative/orphan-blank-action",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "pbp: first Timeout row := action_type '' + description 'Unrecognized official review note'",
+      "details": {
+        "fileRow": 45,
+        "actionNumber": 62,
+        "originalActionType": "Timeout"
+      },
+      "expected": {
+        "code": "FOLD_ORPHAN_BLANK"
+      }
+    },
+    {
+      "dir": "fixtures/negative/possessions-score-diff",
+      "baseGameId": "0022600203",
+      "files": [
+        "pbp.parquet",
+        "lineups.parquet",
+        "possessions.parquet"
+      ],
+      "mutation": "possessions: points += 1 on the first scoring possession",
+      "details": {
+        "fileRow": 1,
+        "possessionNumber": 2,
+        "pointsBefore": 3,
+        "pointsAfter": 4
+      },
+      "expected": {
+        "code": "POSSESSION_SCORE_MISMATCH"
+      }
+    }
+  ]
+}
