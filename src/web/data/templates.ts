@@ -10,11 +10,11 @@ import type {
   ShotZone,
   TemplateId,
 } from "../../shared/schemas.js";
+import { FALLBACK_LEAGUE_ZONE_FG, HALF_COURT_ZONES, type HalfCourtZone } from "../../shared/hexbin.js";
+
+export { HALF_COURT_ZONES, type HalfCourtZone };
 
 // Server-owned wording: every number below comes from the baked dossier / bundle, never from model prose.
-
-export const HALF_COURT_ZONES = ["rim", "non_rim_paint", "midrange", "corner_3", "above_break_3"] as const;
-export type HalfCourtZone = (typeof HALF_COURT_ZONES)[number];
 
 export const ZONE_LABELS: Record<ShotZone, { name: string; short: string }> = {
   rim: { name: "Rim", short: "RIM" },
@@ -26,13 +26,8 @@ export const ZONE_LABELS: Record<ShotZone, { name: string; short: string }> = {
   unknown: { name: "Unknown location", short: "UNK" },
 };
 
-export const LEAGUE_AVG_ZONE_FG: Record<HalfCourtZone, number> = {
-  rim: 0.65,
-  non_rim_paint: 0.43,
-  midrange: 0.42,
-  corner_3: 0.39,
-  above_break_3: 0.36,
-};
+/** Static fallback league zone FG% (shared with the bake); season baselines supply real priors when available. */
+export const LEAGUE_AVG_ZONE_FG: Record<HalfCourtZone, number> = FALLBACK_LEAGUE_ZONE_FG;
 
 export interface ZoneTally {
   zone: HalfCourtZone;
@@ -96,8 +91,15 @@ export function formatPct(value: number | null, decimals = 1): string {
 
 const isHalfCourt = (zone: ShotZone): zone is HalfCourtZone => (HALF_COURT_ZONES as readonly string[]).includes(zone);
 
-/** Zone FG% and shares over half-court attempts only; heaves and unknown coordinates are counted but excluded. */
-export function summarizeShots(shots: readonly BakedShot[], teamId?: number): ShotSummary {
+/**
+ * Zone FG% and shares over half-court attempts only; heaves and unknown coordinates are counted but excluded.
+ * `deltaVsLeague` compares against `leagueZoneFg` (season baselines' priors, else the static fallback).
+ */
+export function summarizeShots(
+  shots: readonly BakedShot[],
+  teamId?: number,
+  leagueZoneFg: Record<HalfCourtZone, number> = LEAGUE_AVG_ZONE_FG,
+): ShotSummary {
   const scoped = teamId === undefined ? shots : shots.filter((s) => s.teamId === teamId);
   const counts = Object.fromEntries(HALF_COURT_ZONES.map((z) => [z, { fga: 0, fgm: 0 }])) as Record<
     HalfCourtZone,
@@ -127,7 +129,7 @@ export function summarizeShots(shots: readonly BakedShot[], teamId?: number): Sh
           fga,
           fgPct,
           share: eligibleHalfCourtFga === 0 ? null : fga / eligibleHalfCourtFga,
-          deltaVsLeague: fgPct === null ? null : fgPct - LEAGUE_AVG_ZONE_FG[zone],
+          deltaVsLeague: fgPct === null ? null : fgPct - leagueZoneFg[zone],
         },
       ];
     }),

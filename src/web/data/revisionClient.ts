@@ -5,6 +5,10 @@ import {
   GameIndexSchema,
   type Manifest,
   ManifestSchema,
+  type SeasonBaselines,
+  SeasonBaselinesSchema,
+  type TeamShotProfile,
+  TeamShotProfileSchema,
 } from "../../shared/schemas.js";
 
 export const APP_SCHEMA_VERSION = 1;
@@ -22,6 +26,27 @@ export class GameNotFoundError extends Error {
     super(`Game ${gameId} is not in revision ${revision}`);
     this.name = "GameNotFoundError";
     this.gameId = gameId;
+    this.revision = revision;
+  }
+}
+
+/** The active revision has no Slice 2 `baselines.json` (a legacy Slice 1 revision). */
+export class BaselinesUnavailableError extends Error {
+  readonly revision: string;
+  constructor(revision: string) {
+    super(`Season baselines are not available in revision ${revision}`);
+    this.name = "BaselinesUnavailableError";
+    this.revision = revision;
+  }
+}
+
+export class TeamNotFoundError extends Error {
+  readonly tricode: string;
+  readonly revision: string | null;
+  constructor(tricode: string, revision: string | null) {
+    super(`Team ${tricode} is not in revision ${revision ?? "(none)"}`);
+    this.name = "TeamNotFoundError";
+    this.tricode = tricode;
     this.revision = revision;
   }
 }
@@ -52,6 +77,25 @@ class MissingResourceError extends Error {
     super(`Missing resource ${url}`);
     this.name = "MissingResourceError";
   }
+}
+
+const TRICODE_RE = /^[A-Z]{2,4}$/;
+
+export const baselinesUrl = (revision: string): string => `/revisions/${encodeURIComponent(revision)}/baselines.json`;
+
+export const teamProfileUrl = (revision: string, tricode: string): string =>
+  `/revisions/${encodeURIComponent(revision)}/teams/${encodeURIComponent(tricode)}.json`;
+
+export interface LoadBaselinesOptions {
+  signal?: AbortSignal;
+  /** Re-read `/manifest.json` (like `loadIndex({ force })`) and bypass the cached baselines. */
+  force?: boolean;
+  /**
+   * Default `true`: a missing `baselines.json` re-checks `/manifest.json` and follows a revision switch.
+   * `false` treats a miss as `BaselinesUnavailableError` with no manifest check, for optional decoration
+   * (the Film Room) that must never move the pinned revision.
+   */
+  recoverSkew?: boolean;
 }
 
 export interface RevisionClientOptions {
@@ -128,6 +172,12 @@ export class RevisionClient {
   private readonly listeners = new Set<(snapshot: RevisionSnapshot) => void>();
   private gameGeneration = 0;
   private gameController: AbortController | null = null;
+  private cachedBaselines: { revision: string; data: SeasonBaselines } | null = null;
+  private inflightBaselines: Promise<SeasonBaselines> | null = null;
+  /** Keyed by `${revision}:${tricode}`; cleared on every revision switch. */
+  private readonly cachedTeams = new Map<string, TeamShotProfile>();
+  private seasonGeneration = 0;
+  private seasonController: AbortController | null = null;
 
   constructor(options: RevisionClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
@@ -235,7 +285,13 @@ export class RevisionClient {
           return { manifest: current.manifest, index: current.index, bundle, revisionSwitched: switches > 0 };
         }
 
-        const recovered = await this.recoverFromMissingGame(gameId, revision, switches, controller.signal, superseded);
+        const recovered = await this.recoverFromMissing(
+          revision,
+          switches,
+          controller.signal,
+          superseded,
+          (rev) => new GameNotFoundError(gameId, rev),
+        );
         if (!recovered) return null;
         this.commit(recovered.manifest, recovered.index);
         revision = recovered.manifest.revision;
@@ -257,7 +313,206 @@ export class RevisionClient {
     }
   }
 
+  /**
+   * Season baselines for the active revision (pinning it via `loadIndex` first). Cached per revision and
+   * deduplicated while in flight. Throws `BaselinesUnavailableError` when the latest manifest's revision
+   * has no `baselines.json` (legacy Slice 1 revision).
+   */
+  loadBaselines(options: LoadBaselinesOptions = {}): Promise<SeasonBaselines> {
+    const { signal, force = false, recoverSkew = true } = options;
+    if (signal?.aborted) return Promise.reject(abortError(signal));
+    const active = this.getActiveRevision();
+    if (!force && active !== null && this.cachedBaselines?.revision === active) {
+      return Promise.resolve(this.cachedBaselines.data);
+    }
+    if (!recoverSkew) return this.fetchBaselinesOnce(force, signal);
+    if (force || !this.inflightBaselines) {
+      const p = this.fetchBaselinesWithSkewRetry(force).finally(() => {
+        if (this.inflightBaselines === p) this.inflightBaselines = null;
+      });
+      this.inflightBaselines = p;
+    }
+    return raceSignal(this.inflightBaselines, signal);
+  }
+
+  /**
+   * Loads one team profile per distinct tricode (all fetched concurrently; a traded player spans several).
+   * A newer call aborts and supersedes this one, which then resolves `null`. Throws `TeamNotFoundError`
+   * for a malformed tricode, one missing from `baselines.teams`, or a team file still missing on the latest manifest.
+   */
+  async loadTeamProfiles(
+    tricodes: readonly string[],
+    options: { signal?: AbortSignal } = {},
+  ): Promise<TeamShotProfile[] | null> {
+    const { signal } = options;
+    throwIfAborted(signal);
+    const unique = [...new Set(tricodes)];
+    const malformed = unique.find((t) => !TRICODE_RE.test(t));
+    if (malformed !== undefined) throw new TeamNotFoundError(malformed, this.getActiveRevision());
+
+    this.seasonController?.abort();
+    const controller = new AbortController();
+    this.seasonController = controller;
+    const generation = ++this.seasonGeneration;
+    const forwardAbort = () => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", forwardAbort, { once: true });
+
+    const superseded = () => {
+      throwIfAborted(signal);
+      return generation !== this.seasonGeneration;
+    };
+
+    try {
+      let switches = 0;
+      for (;;) {
+        const baselines = await this.loadBaselines({ signal: controller.signal });
+        if (superseded()) return null;
+        const revision = baselines.revision;
+        const known = new Set(baselines.teams.map((t) => t.tricode));
+        const unknown = unique.find((t) => !known.has(t));
+        if (unknown !== undefined) throw new TeamNotFoundError(unknown, revision);
+
+        // Siblings share the season controller: only a newer selection (or the caller) cancels them.
+        const profiles = await Promise.all(unique.map((t) => this.fetchTeamOrMissing(revision, t, controller.signal)));
+        if (superseded()) return null;
+
+        const missingAt = profiles.findIndex((p) => p === null);
+        if (missingAt === -1) {
+          if (this.getActiveRevision() !== revision) {
+            // A concurrent revision switch landed mid-fetch: reload against the new revision.
+            if (switches >= this.maxSkewRetries) throw new SkewExhaustedError(switches);
+            switches++;
+            continue;
+          }
+          const found = profiles as TeamShotProfile[];
+          for (const p of found) this.cachedTeams.set(`${revision}:${p.tricode}`, p);
+          return found;
+        }
+
+        const missingTricode = unique[missingAt]!;
+        const recovered = await this.recoverFromMissing(
+          revision,
+          switches,
+          controller.signal,
+          superseded,
+          (rev) => new TeamNotFoundError(missingTricode, rev),
+        );
+        if (!recovered) return null;
+        this.commit(recovered.manifest, recovered.index);
+        switches = recovered.switches;
+        const delay = this.backoffMs[Math.min(switches - 1, this.backoffMs.length - 1)] ?? 0;
+        if (delay > 0) {
+          await sleep(delay, controller.signal);
+          if (superseded()) return null;
+        }
+      }
+    } catch (err) {
+      throwIfAborted(signal);
+      if (generation !== this.seasonGeneration) return null;
+      throw err;
+    } finally {
+      signal?.removeEventListener("abort", forwardAbort);
+      if (this.seasonController === controller) this.seasonController = null;
+    }
+  }
+
+  async loadTeamProfile(tricode: string, options: { signal?: AbortSignal } = {}): Promise<TeamShotProfile | null> {
+    const profiles = await this.loadTeamProfiles([tricode], options);
+    return profiles?.[0] ?? null;
+  }
+
   // ---------- internals ----------
+
+  private async fetchBaselinesOnce(force: boolean, signal?: AbortSignal): Promise<SeasonBaselines> {
+    const snap = await this.loadIndex({ force, signal });
+    const revision = snap.manifest.revision;
+    let raw: unknown;
+    try {
+      raw = await this.fetchJson(this.url(baselinesUrl(revision)), signal, false);
+    } catch (err) {
+      if (err instanceof MissingResourceError) throw new BaselinesUnavailableError(revision);
+      throw err;
+    }
+    const data = this.parseBaselines(raw, revision);
+    if (this.getActiveRevision() === revision) this.cachedBaselines = { revision, data };
+    return data;
+  }
+
+  private async fetchBaselinesWithSkewRetry(force: boolean): Promise<SeasonBaselines> {
+    // Shared by every waiting caller, so it never takes a caller's signal.
+    const neverAborts = new AbortController().signal;
+    const snap = await this.loadIndex({ force });
+    let revision = snap.manifest.revision;
+    let switches = 0;
+    let useCache = !force;
+    for (;;) {
+      if (useCache && this.cachedBaselines?.revision === revision) return this.cachedBaselines.data;
+      useCache = true;
+      let raw: unknown;
+      let missing = false;
+      try {
+        raw = await this.fetchJson(this.url(baselinesUrl(revision)), neverAborts, false);
+      } catch (err) {
+        if (!(err instanceof MissingResourceError)) throw err;
+        missing = true;
+      }
+
+      if (!missing) {
+        const data = this.parseBaselines(raw, revision);
+        const current = this.getActiveRevision();
+        if (current !== null && current !== revision) {
+          if (switches >= this.maxSkewRetries) throw new SkewExhaustedError(switches);
+          revision = current;
+          switches++;
+          continue;
+        }
+        this.cachedBaselines = { revision, data };
+        return data;
+      }
+
+      const recovered = await this.recoverFromMissing(
+        revision,
+        switches,
+        neverAborts,
+        () => false,
+        (rev) => new BaselinesUnavailableError(rev),
+      );
+      if (!recovered) throw new BaselinesUnavailableError(revision);
+      this.commit(recovered.manifest, recovered.index);
+      revision = recovered.manifest.revision;
+      switches = recovered.switches;
+      const delay = this.backoffMs[Math.min(switches - 1, this.backoffMs.length - 1)] ?? 0;
+      if (delay > 0) await sleep(delay, neverAborts);
+    }
+  }
+
+  private parseBaselines(raw: unknown, revision: string): SeasonBaselines {
+    const data = SeasonBaselinesSchema.parse(raw);
+    if (data.revision !== revision) throw new Error(`Baselines revision ${data.revision} does not match ${revision}`);
+    if (data.schemaVersion !== APP_SCHEMA_VERSION) throw new SchemaMismatchError(data.schemaVersion, APP_SCHEMA_VERSION);
+    return data;
+  }
+
+  /** A team profile, from cache or the network; `null` when the file is missing (404 / SPA fallback). */
+  private async fetchTeamOrMissing(revision: string, tricode: string, signal: AbortSignal): Promise<TeamShotProfile | null> {
+    const cached = this.cachedTeams.get(`${revision}:${tricode}`);
+    if (cached) return cached;
+    let raw: unknown;
+    try {
+      raw = await this.fetchJson(this.url(teamProfileUrl(revision, tricode)), signal, false);
+    } catch (err) {
+      if (err instanceof MissingResourceError) return null;
+      throw err;
+    }
+    const profile = TeamShotProfileSchema.parse(raw);
+    if (profile.revision !== revision || profile.tricode !== tricode) {
+      throw new Error(`Team profile ${profile.tricode}@${profile.revision} does not match ${tricode}@${revision}`);
+    }
+    if (profile.schemaVersion !== APP_SCHEMA_VERSION) {
+      throw new SchemaMismatchError(profile.schemaVersion, APP_SCHEMA_VERSION);
+    }
+    return profile;
+  }
 
   private async fetchSnapshotWithSkewRetry(signal: AbortSignal | undefined): Promise<RevisionSnapshot> {
     let manifest = await this.fetchManifest(signal);
@@ -281,12 +536,16 @@ export class RevisionClient {
     }
   }
 
-  private async recoverFromMissingGame(
-    gameId: string,
+  /**
+   * After a revision-scoped file came back missing: re-read `/manifest.json`. An unchanged revision confirms
+   * the miss (`notFound`); a new one is adopted (index fetched, not yet committed) for the caller to retry.
+   */
+  private async recoverFromMissing(
     failedRevision: string,
     startingSwitches: number,
     signal: AbortSignal,
     superseded: () => boolean,
+    notFound: (revision: string) => Error,
   ): Promise<(RevisionSnapshot & { switches: number }) | null> {
     let prevRevision = failedRevision;
     let switches = startingSwitches;
@@ -294,7 +553,7 @@ export class RevisionClient {
       const fresh = await this.fetchManifest(signal);
       if (superseded()) return null;
       if (fresh.revision === prevRevision) {
-        if (prevRevision === failedRevision) throw new GameNotFoundError(gameId, failedRevision);
+        if (prevRevision === failedRevision) throw notFound(failedRevision);
         throw new Error(`Index not found for revision ${prevRevision}`);
       }
       if (switches >= this.maxSkewRetries) throw new SkewExhaustedError(switches);
@@ -373,6 +632,8 @@ export class RevisionClient {
     const snapshot: RevisionSnapshot = { manifest, index };
     this.snapshot = snapshot;
     if (previous === manifest.revision) return;
+    this.cachedBaselines = null;
+    this.cachedTeams.clear();
     for (const listener of [...this.listeners]) listener(snapshot);
   }
 }
