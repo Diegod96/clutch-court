@@ -1,5 +1,5 @@
 // Bake CLI: `pnpm bake --fixtures|--live [--no-ai] [--max-ai-calls=N] [--allow-regressions=a,b] [--out=dir]
-//   [--prev-manifest=path|url] [--prev-origin=url] [--prev-dir=dir] [--fixture-dirs=a,b]`
+//   [--prev-manifest=path|url] [--prev-origin=url] [--prev-dir=dir] [--fixture-dirs=a,b] [--ai-cache=path] [--live-cache-dir=dir]`
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -14,12 +14,16 @@ import {
   ManifestSchema,
   type PublishedDiagnosis,
 } from "../shared/schemas.js";
+import { type AiBudget, diagnoseGameBundle, loadDiagnosisCache, saveDiagnosisCache, seedCacheFromBundles } from "./ai/cache.js";
+import { PROMPT_VERSION } from "./ai/graph.js";
+import { configureTracing, createProviderRunner, type StructuredDiagnosisRunner } from "./ai/providers.js";
 import { type DuckDbBakeResult, gameIndexEntry, runDuckDbBake, SCHEMA_VERSION } from "./duckdb.js";
 import { type BakeSources, FIXTURE_GAME_DATES, fetchLiveSources, loadFixtureSources, REPO_ROOT } from "./sources.js";
 
 export const MAX_OUTPUT_FILES = 15_000;
 export const MAX_QUARANTINE_RATE = 0.02;
 export const DEFAULT_MAX_AI_CALLS = 50;
+export const DEFAULT_AI_CACHE_PATH = ".cache/clutchcourt/diagnoses.json";
 
 /** Issue #3 plugs its diagnostician in here; without it (or with --no-ai) bundles keep `diagnoses: []`. */
 export type DiagnoseGameHook = (
@@ -45,6 +49,10 @@ export interface BakeCliOptions {
   /** Local static-site root holding the previous revision. */
   prevDir?: string;
   diagnoseGame?: DiagnoseGameHook;
+  /** AI runners for the built-in LangGraph diagnostician (default: one per configured API key). */
+  aiRunners?: readonly StructuredDiagnosisRunner[];
+  /** Diagnosis cache file (default `.cache/clutchcourt/diagnoses.json`; resolved against the repo root when relative). */
+  aiCachePath?: string;
   now?: () => Date;
   fetchImpl?: typeof fetch;
   liveCacheDir?: string;
@@ -211,6 +219,17 @@ async function replaceDir(staged: string, target: string): Promise<void> {
   }
 }
 
+// ---------- AI runners ----------
+
+/** One runner per configured provider key, in canonical order (anthropic, openai). */
+export function defaultAiRunnersFromEnv(log: (m: string) => void = (m) => console.error(`[bake] ${m}`)): StructuredDiagnosisRunner[] {
+  const runners: StructuredDiagnosisRunner[] = [];
+  if (process.env.ANTHROPIC_API_KEY?.trim()) runners.push(createProviderRunner({ provider: "anthropic" }));
+  if (process.env.OPENAI_API_KEY?.trim()) runners.push(createProviderRunner({ provider: "openai" }));
+  if (runners.length === 0) log("no ANTHROPIC_API_KEY or OPENAI_API_KEY set; skipping AI diagnosis");
+  return runners;
+}
+
 // ---------- Main ----------
 
 export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
@@ -250,25 +269,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   }
   if (reasons.length > 0) throw new BakeAbortError(reasons);
 
-  // AI diagnostician hook (Issue #3). No hook or --no-ai: diagnoses stay [] with zero AI calls.
-  let aiCallsUsed = 0;
-  const bundles: GameBundle[] = [];
-  for (const game of [...result.games].sort((a, b) => a.gameId.localeCompare(b.gameId))) {
-    let bundle = GameBundleSchema.parse(game);
-    if (options.diagnoseGame && !options.noAi) {
-      const out = await options.diagnoseGame(bundle, { maxAiCallsRemaining: Math.max(0, maxAiCalls - aiCallsUsed), noAi: false });
-      aiCallsUsed += out.aiCallsUsed;
-      bundle = GameBundleSchema.parse({ ...bundle, diagnoses: out.diagnoses });
-    }
-    bundles.push(bundle);
-  }
-
-  const latestGameDate = bundles.reduce((max, b) => (b.gameDate > max ? b.gameDate : max), "") || checkedAt.slice(0, 10);
-  const revision = `${latestGameDate}-${contentHash(bundles)}`;
-  const index: GameIndex = GameIndexSchema.parse({ revision, schemaVersion: SCHEMA_VERSION, games: bundles.map(gameIndexEntry) });
-  const current: RevisionData = { revision, index, games: bundles };
-
-  // Previous published revision (carry-forward + regression gate).
+  // Previous published revision: loaded BEFORE any AI spend (regression gate + cache seeding).
   const revisionSources: RevisionSource[] = [dirSource(outDir)];
   if (options.prevDir) revisionSources.push(dirSource(resolve(REPO_ROOT, options.prevDir)));
   let prevOrigin = options.prevOrigin;
@@ -296,35 +297,78 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     throw new BakeAbortError([`previous manifest unreadable: ${String(err)}`]);
   }
 
+  // Not fatal yet: a no-op run only needs prevManifest.previousRevision to be restorable.
+  const priorLive = prevManifest ? await loadRevision(prevManifest.revision, revisionSources, log) : null;
+  if (priorLive) {
+    // Gate 3: no previously published game may regress to pending/quarantined/missing.
+    const okNow = new Set(result.games.map((g) => g.gameId));
+    const status = new Map(result.statuses.map((s) => [s.gameId, s]));
+    for (const g of priorLive.data.index.games) {
+      if (okNow.has(g.gameId) || allow.has(g.gameId)) continue;
+      const st = status.get(g.gameId);
+      reasons.push(`regression: published game ${g.gameId} is now ${st ? `${st.status}${st.code ? ` (${st.code})` : ""}` : "missing"}`);
+    }
+    if (reasons.length > 0) throw new BakeAbortError(reasons);
+  }
+
+  // AI diagnosis. --no-ai (or no runners): diagnoses stay [] with zero AI calls.
+  let aiCallsUsed = 0;
+  const bundles: GameBundle[] = [...result.games].sort((a, b) => a.gameId.localeCompare(b.gameId)).map((g) => GameBundleSchema.parse(g));
+  if (options.noAi) {
+    // Skip AI entirely: no runner calls, no cache read/write.
+  } else if (options.diagnoseGame) {
+    for (let i = 0; i < bundles.length; i++) {
+      const bundle = bundles[i] as GameBundle;
+      const out = await options.diagnoseGame(bundle, { maxAiCallsRemaining: Math.max(0, maxAiCalls - aiCallsUsed), noAi: false });
+      aiCallsUsed += out.aiCallsUsed;
+      bundles[i] = GameBundleSchema.parse({ ...bundle, diagnoses: out.diagnoses });
+    }
+  } else {
+    const runners = options.aiRunners ?? defaultAiRunnersFromEnv(log);
+    if (runners.length > 0) {
+      configureTracing();
+      const aiCachePath = resolve(REPO_ROOT, options.aiCachePath ?? DEFAULT_AI_CACHE_PATH);
+      // Clean CI runners have no cache file: seed from the published bundles; the on-disk cache wins.
+      const cache = {
+        ...seedCacheFromBundles(priorLive?.data.games ?? [], { promptVersion: PROMPT_VERSION, schemaVersion: SCHEMA_VERSION }),
+        ...(await loadDiagnosisCache(aiCachePath)),
+      };
+      const budget: AiBudget = { maxAiCalls, callsUsed: 0 };
+      for (let i = 0; i < bundles.length; i++) {
+        const bundle = bundles[i] as GameBundle;
+        const diagnoses: PublishedDiagnosis[] = [];
+        for (const runner of runners) {
+          diagnoses.push((await diagnoseGameBundle(bundle, { runner, cache, budget, noAi: false })).diagnosis);
+        }
+        bundles[i] = GameBundleSchema.parse({ ...bundle, diagnoses });
+      }
+      await saveDiagnosisCache(aiCachePath, cache);
+      aiCallsUsed = budget.callsUsed;
+    }
+  }
+
+  const latestGameDate = bundles.reduce((max, b) => (b.gameDate > max ? b.gameDate : max), "") || checkedAt.slice(0, 10);
+  const revision = `${latestGameDate}-${contentHash(bundles)}`;
+  const index: GameIndex = GameIndexSchema.parse({ revision, schemaVersion: SCHEMA_VERSION, games: bundles.map(gameIndexEntry) });
+  const current: RevisionData = { revision, index, games: bundles };
+
+  // Previous revision to keep alongside current (carry-forward on a no-op run).
   let previousRevision: string | null = null;
   let previous: RevisionData | null = null;
   let previousFromLocal = false;
   if (prevManifest) {
+    let loaded = priorLive;
     if (prevManifest.revision !== revision) {
       previousRevision = prevManifest.revision;
-      const loaded = await loadRevision(previousRevision, revisionSources, log);
+    } else {
+      previousRevision = prevManifest.previousRevision;
+      loaded = previousRevision === null ? null : await loadRevision(previousRevision, revisionSources, log);
+    }
+    if (previousRevision !== null) {
       if (!loaded) reasons.push(`previous revision ${previousRevision} could not be restored`);
       else {
         previous = loaded.data;
         previousFromLocal = loaded.fromLocal;
-        // Gate 3: no previously published game may regress to pending/quarantined/missing.
-        const okNow = new Set(bundles.map((b) => b.gameId));
-        const status = new Map(result.statuses.map((s) => [s.gameId, s]));
-        for (const g of previous.index.games) {
-          if (okNow.has(g.gameId) || allow.has(g.gameId)) continue;
-          const st = status.get(g.gameId);
-          reasons.push(`regression: published game ${g.gameId} is now ${st ? `${st.status}${st.code ? ` (${st.code})` : ""}` : "missing"}`);
-        }
-      }
-    } else {
-      previousRevision = prevManifest.previousRevision;
-      if (previousRevision !== null) {
-        const loaded = await loadRevision(previousRevision, revisionSources, log);
-        if (!loaded) reasons.push(`previous revision ${previousRevision} could not be restored`);
-        else {
-          previous = loaded.data;
-          previousFromLocal = loaded.fromLocal;
-        }
       }
     }
   }
@@ -419,7 +463,17 @@ export class BakeUsageError extends Error {
   override name = "BakeUsageError";
 }
 
-const VALUE_FLAGS = new Set(["max-ai-calls", "allow-regressions", "out", "prev-manifest", "prev-origin", "prev-dir", "fixture-dirs"]);
+const VALUE_FLAGS = new Set([
+  "max-ai-calls",
+  "allow-regressions",
+  "out",
+  "prev-manifest",
+  "prev-origin",
+  "prev-dir",
+  "fixture-dirs",
+  "ai-cache",
+  "live-cache-dir",
+]);
 const BOOL_FLAGS = new Set(["fixtures", "live", "no-ai"]);
 
 export function parseBakeArgs(argv: readonly string[]): BakeCliOptions {
@@ -458,6 +512,8 @@ export function parseBakeArgs(argv: readonly string[]): BakeCliOptions {
     ...opt("prevOrigin", values.get("prev-origin")),
     ...opt("prevDir", values.get("prev-dir")),
     ...opt("fixtureDirs", fixtureDirs),
+    ...opt("aiCachePath", values.get("ai-cache")),
+    ...opt("liveCacheDir", values.get("live-cache-dir")),
   };
 }
 

@@ -59,7 +59,7 @@ jobs:
           LANGCHAIN_CALLBACKS_BACKGROUND: "false"
           SITE_URL: ${{ vars.CLUTCHCOURT_SITE_URL }}
         run: |
-          args=(--live "--max-ai-calls=${MAX_AI_CALLS}")
+          args=(--live "--max-ai-calls=${MAX_AI_CALLS}" --ai-cache=.cache/clutchcourt/diagnoses.json)
           if [ -n "$SITE_URL" ]; then
             args+=("--prev-origin=${SITE_URL}")
           else
@@ -73,24 +73,7 @@ jobs:
 
       - name: Verify dist
         id: verify
-        run: |
-          node --input-type=module <<'EOF'
-          import { existsSync, readFileSync, readdirSync, appendFileSync } from "node:fs";
-          const fail = (msg) => { console.error(`::error::${msg}`); process.exit(1); };
-          if (!existsSync("dist/manifest.json")) fail("dist/manifest.json is missing");
-          let manifest;
-          try { manifest = JSON.parse(readFileSync("dist/manifest.json", "utf8")); }
-          catch (err) { fail(`dist/manifest.json does not parse: ${err.message}`); }
-          const { revision, previousRevision } = manifest;
-          if (typeof revision !== "string" || revision === "") fail("manifest.revision is missing");
-          if (!existsSync(`dist/revisions/${revision}/index.json`)) fail(`dist/revisions/${revision}/index.json is missing`);
-          if (previousRevision != null && !existsSync(`dist/revisions/${previousRevision}/index.json`))
-            fail(`prior revision dist/revisions/${previousRevision}/index.json is missing`);
-          const fileCount = readdirSync("dist", { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length;
-          if (fileCount >= 15000) fail(`dist has ${fileCount} files (limit < 15000)`);
-          console.log(`revision=${revision} previousRevision=${previousRevision ?? "none"} files=${fileCount}`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `revision=${revision}\n`);
-          EOF
+        run: node scripts/verify-dist.mjs
 
       - name: Deploy to Cloudflare Workers Static Assets
         env:

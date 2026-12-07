@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -14,7 +14,9 @@ import { test, expect, type Browser, type BrowserContext, type Page } from "@pla
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const DIST = path.join(ROOT, "dist");
-const FIXTURE_REVISION = path.join(ROOT, "public", "revisions", "2026-12-06-fixture01");
+/** The committed DuckDB revision named in public/manifest.json (regenerate with `pnpm fixtures:web`). */
+const FIXTURE_REVISION_ID = (JSON.parse(readFileSync(path.join(ROOT, "public", "manifest.json"), "utf8")) as { revision: string }).revision;
+const FIXTURE_REVISION = path.join(ROOT, "public", "revisions", FIXTURE_REVISION_ID);
 
 const G1 = "0022600110"; // NOP @ DEN
 const G2 = "0022600335"; // MIN @ LAC

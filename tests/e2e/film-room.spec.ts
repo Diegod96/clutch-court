@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
 import { test as base, expect, type Locator, type Page } from "@playwright/test";
 
 /**
- * Gate 3: Dense-Q4 browser acceptance against the committed `2026-12-06-fixture01` revision.
- * Every golden below was read from `public/revisions/2026-12-06-fixture01/games/*.json` and is pinned literally.
+ * Gate 3: Dense-Q4 browser acceptance against the committed DuckDB revision named in `public/manifest.json`
+ * (regenerate with `pnpm fixtures:web`). Every golden below was read from `public/revisions/<revision>/games/*.json`
+ * and is pinned literally.
  */
+const REVISION = (JSON.parse(readFileSync(new URL("../../public/manifest.json", import.meta.url), "utf8")) as { revision: string }).revision;
 
 const test = base.extend<{ pageErrors: string[] }>({
   pageErrors: [
@@ -33,7 +36,7 @@ const CHIP_LABEL: Record<Zone, string> = {
   above_break_3: "AB3",
 };
 
-// NOP (collapse loser) shots in the Collapse Window #532–#807 (Q4 10:57 → OT 0:00).
+// NOP (collapse loser) shots in the Collapse Window #530–#807 (Q4 11:09 → OT 0:00); peak-creating basket is #528.
 const COLLAPSE_ZONES: ZoneGolden = { rim: "0/4", non_rim_paint: "2/10", midrange: "1/3", corner_3: "0/2", above_break_3: "1/7" };
 const COLLAPSE_SHOTS = [
   534, 540, 551, 556, 567, 590, 597, 604, 611, 614, 629, 644, 647, 651, 688, 713, 722, 727, 731, 733, 752, 760, 771, 789,
@@ -53,6 +56,7 @@ const DENSE_SHOTS = [551, 556, 567, 590, 597, 604, 611, 614, 629, 644, 647, 651,
 const DENSE_PLAY_COUNT = 119;
 const DENSE_PLAYS_HEAD = [543, 546, 547, 545, 548, 549, 550, 551, 552, 553];
 const DENSE_PLAYS_TAIL = [702, 700, 703, 705];
+const COLLAPSE_PLAY_COUNT = 208;
 /** Shift+ArrowLeft presses that walk the end handle from #807 (OT 0:00) back to the Q4 0:16.8 group. */
 const END_SHIFT_LEFT_STEPS = 33;
 
@@ -193,21 +197,21 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     for (const id of INDEX_GAME_IDS) await expect(page.getByTestId(`game-row-${id}`)).toBeVisible();
     await expect(page.locator('[data-testid^="game-row-"]')).toHaveCount(4);
     await expect(page.locator("footer")).toContainText("SportsDataverse hoopR-nba-stats-data, CC BY 4.0");
-    await expect(page.getByTestId("active-revision-badge")).toHaveText("rev 2026-12-06-fixture01");
+    await expect(page.getByTestId("active-revision-badge")).toHaveText(`rev ${REVISION}`);
 
     await page.getByTestId(`game-row-${DEN_NOP}`).click();
     await expect(page).toHaveURL(new RegExp(`/game/${DEN_NOP}(\\?|$)`));
     await expect(page.getByTestId("film-room")).toBeVisible();
     await expect(page.getByTestId("matchup-pill")).toHaveText("NOP 135 @ DEN 141 (FINAL)");
 
-    await expect(page.getByTestId("range-handle-start")).toHaveAttribute("aria-valuenow", "532");
+    await expect(page.getByTestId("range-handle-start")).toHaveAttribute("aria-valuenow", "530");
     await expect(page.getByTestId("range-handle-end")).toHaveAttribute("aria-valuenow", "807");
     await expect(page.getByTestId("preset-collapse")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("diagnosis-scope-pill")).toBeVisible();
     await expect(page.locator('[data-testid^="claim-card-"]')).toHaveCount(4);
     await expectZoneChips(page, COLLAPSE_ZONES);
     await expectShotMarkers(page, COLLAPSE_SHOTS);
-    await expect(page.getByTestId("play-list").getByRole("option")).toHaveCount(206);
+    await expect(page.getByTestId("play-list").getByRole("option")).toHaveCount(COLLAPSE_PLAY_COUNT);
   });
 
   test("dense-Q4 tied clocks: keyboard steps ≡ pointer drag snaps, deep-link reload, pointermove p95", async ({ page }) => {
@@ -216,10 +220,11 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     const end = page.getByTestId("range-handle-end");
     await expect(start).toHaveAttribute("role", "slider");
     await expect(end).toHaveAttribute("role", "slider");
-    await expect(start).toHaveAttribute("aria-valuenow", "532");
+    await expect(start).toHaveAttribute("aria-valuenow", "530");
 
     // --- Keyboard: start handle walks clock groups (Shift) and single events (plain arrows). ---
     await start.focus();
+    await pressAndExpect(start, "Shift+ArrowRight", 532); // Q4 11:04 group [532] (from the 11:09 group [530, 531])
     await pressAndExpect(start, "Shift+ArrowRight", 534); // Q4 10:43 group [534, 535]
     await pressAndExpect(start, "Shift+ArrowRight", 536); // Q4 10:34 group [536, 538, 539]
     await pressAndExpect(start, "Shift+ArrowRight", 540); // Q4 10:20 group [540, 541]
@@ -297,7 +302,7 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
 
   test("j/k vim-order stepping moves the active play row", async ({ page }) => {
     await openFilmRoom(page);
-    // Default active play is the first rim_share_drop citation, #534 (row 2 of the Collapse Window).
+    // Default active play is the first rim_share_drop citation, #534 (row 4 of the Collapse Window #530–#807).
     await expect(page.getByTestId("play-row-534")).toHaveAttribute("aria-selected", "true");
     await page.locator("body").focus();
 
@@ -325,8 +330,8 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     const notice = page.getByTestId("expanded-window-notice");
     await expect(notice).toBeVisible();
     await expect(notice).toContainText("#534");
-    await expectSearch(page, { play: "534", range: "532-807", claim: "rim_share_drop" });
-    await expectRange(page, 532, 807);
+    await expectSearch(page, { play: "534", range: "530-807", claim: "rim_share_drop" });
+    await expectRange(page, 530, 807);
     await expect(page.getByTestId("play-row-534")).toHaveAttribute("aria-selected", "true");
   });
 
@@ -342,7 +347,7 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     await expectSearch(page, { provider: "openai" });
     await expect(gptTab).toHaveAttribute("aria-selected", "true");
     await expect(page.locator('[data-testid^="claim-card-"]').first()).toHaveAttribute("data-testid", "claim-card-three_point_cold_spell");
-    expect(await claimCardIds(page)).toEqual(["three_point_cold_spell", "rim_share_drop", "assist_rate_drop", "lineup_stint_swing"]);
+    expect(await claimCardIds(page)).toEqual(["three_point_cold_spell", "rim_share_drop", "lineup_stint_swing", "assist_rate_drop"]);
     const gptBadges = await metricBadges(page);
     expect(Object.keys(gptBadges).sort()).toEqual(Object.keys(claudeBadges).sort());
     for (const [findingId, badge] of Object.entries(claudeBadges)) {
@@ -359,7 +364,7 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
 
   test("malformed query params degrade to defaults; control game shows Insufficient Evidence", async ({ page }) => {
     await openFilmRoom(page, "?play=1e2&range=abc&claim=invalid&provider=bogus");
-    await expect(page.getByTestId("range-handle-start")).toHaveAttribute("aria-valuenow", "532");
+    await expect(page.getByTestId("range-handle-start")).toHaveAttribute("aria-valuenow", "530");
     await expect(page.getByTestId("range-handle-end")).toHaveAttribute("aria-valuenow", "807");
     await expect(page.getByRole("tab", { name: /Claude/i })).toHaveAttribute("aria-selected", "true");
     await expect(page.locator('[data-testid^="claim-card-"]').first()).toHaveAttribute("data-testid", "claim-card-rim_share_drop");
@@ -389,6 +394,6 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     const detail = page.getByTestId("stint-detail");
     await expect(detail).toContainText("Unverified lineup gap");
     await expect(detail).toContainText("excluded from on/off");
-    await expect(detail).toContainText("LESS_THAN_5_DISTINCT_PLAYERS");
+    await expect(detail).toContainText("DUPLICATE_OR_MISSING_PLAYER");
   });
 });
