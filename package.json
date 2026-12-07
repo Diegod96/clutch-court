@@ -14,10 +14,12 @@
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "playwright test",
     "fixtures:extract": "node --experimental-strip-types scripts/extract-fixtures.ts",
     "fixtures:generate": "node --experimental-strip-types scripts/generate-synthetic-fixtures.ts"
   },
   "dependencies": {
+    "@base-ui/react": "^1.9.0",
     "@duckdb/node-api": "2.0.1-r.1",
     "@langchain/anthropic": "^1.6.7",
     "@langchain/core": "^1.5.2",
@@ -25,12 +27,17 @@
     "@langchain/openai": "^1.8.6",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-router": "^1.171.0",
+    "d3-scale": "^4.0.3",
+    "d3-scale-chromatic": "^3.1.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/d3-scale": "^4.0.9",
+    "@types/d3-scale-chromatic": "^3.1.0",
     "@types/node": "^24.19.4",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
