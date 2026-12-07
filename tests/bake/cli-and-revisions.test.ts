@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
@@ -8,7 +9,7 @@ import type { BaseMessage } from "@langchain/core/messages";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StructuredDiagnosisRunner } from "../../src/bake/ai/providers.js";
 import { BakeAbortError, BakeUsageError, type BakeCliOptions, type DiagnoseGameHook, parseBakeArgs, runBake } from "../../src/bake/cli.js";
-import { BakeSourceError, DATASETS, fetchLiveSources } from "../../src/bake/sources.js";
+import { BakeSourceError, DATASETS, fetchLiveSources, REPO_ROOT } from "../../src/bake/sources.js";
 import {
   type FindingId,
   GameBundleSchema,
@@ -16,6 +17,8 @@ import {
   ManifestSchema,
   type Provider,
   type PublishedDiagnosis,
+  SeasonBaselinesSchema,
+  TeamShotProfileSchema,
 } from "../../src/shared/schemas.js";
 import { BAKE_TIMEOUT, cleanupTempDirs, makeTempDir } from "./helpers.js";
 
@@ -92,8 +95,36 @@ async function validatePublished(outDir: string) {
     const files = (await readdir(join(outDir, "revisions", rev, "games"))).sort();
     expect(files).toEqual(index.games.map((g) => `${g.gameId}.json`).sort());
     for (const g of index.games) GameBundleSchema.parse(await readJson(join(outDir, "revisions", rev, "games", `${g.gameId}.json`)));
+    // Season artifacts: required on the active revision, optional on a legacy Slice 1 previous revision.
+    const baselinesPath = join(outDir, "revisions", rev, "baselines.json");
+    if (rev !== manifest.revision && !existsSync(baselinesPath)) continue;
+    const baselines = SeasonBaselinesSchema.parse(await readJson(baselinesPath));
+    expect(baselines.revision).toBe(rev);
+    const teamFiles = (await readdir(join(outDir, "revisions", rev, "teams"))).sort();
+    expect(teamFiles).toEqual(baselines.teams.map((t) => `${t.tricode}.json`).sort());
+    for (const t of baselines.teams) {
+      const profile = TeamShotProfileSchema.parse(await readJson(join(outDir, "revisions", rev, "teams", `${t.tricode}.json`)));
+      expect([profile.revision, profile.tricode]).toEqual([rev, t.tricode]);
+    }
   }
   return manifest;
+}
+
+/** Runs the real dist gate (`scripts/verify-dist.mjs`) against `dir`; returns its exit code and output. */
+function verifyDist(dir: string): { code: number; output: string } {
+  try {
+    const output = execFileSync(process.execPath, [join(REPO_ROOT, "scripts", "verify-dist.mjs"), dir], { encoding: "utf8", stdio: "pipe" });
+    return { code: 0, output };
+  } catch (err) {
+    const e = err as { status: number; stdout: string; stderr: string };
+    return { code: e.status, output: `${e.stdout}${e.stderr}` };
+  }
+}
+
+/** Strips the Slice 2 season artifacts from a published revision, leaving a legacy Slice 1 revision. */
+async function makeLegacy(outDir: string, rev: string) {
+  await rm(join(outDir, "revisions", rev, "baselines.json"));
+  await rm(join(outDir, "revisions", rev, "teams"), { recursive: true });
 }
 
 afterAll(cleanupTempDirs);
@@ -167,6 +198,33 @@ describe("runBake --fixtures", { timeout: BAKE_TIMEOUT }, () => {
       const bundle = GameBundleSchema.parse(await readJson(join(out, "revisions", r.revision, "games", `${g.gameId}.json`)));
       expect(bundle.diagnoses).toEqual([]);
     }
+  });
+
+  it("emits Slice 2 baselines.json + teams/<TRICODE>.json that pass verify-dist", async () => {
+    const out = await makeTempDir();
+    const r = await bake(out, undefined);
+    await validatePublished(out);
+    const baselines = SeasonBaselinesSchema.parse(await readJson(join(out, "revisions", r.revision, "baselines.json")));
+    expect(baselines.gameCount).toBe(4);
+    expect(baselines.teams.map((t) => t.tricode)).toEqual(["ATL", "DEN", "HOU", "LAC", "LAL", "MIN", "NOP"]);
+    // manifest + index + 4 games + baselines + 7 team files.
+    expect(r.fileCount).toBe(1 + 1 + 4 + 1 + 7);
+    const v = verifyDist(out);
+    expect(v.code, v.output).toBe(0);
+    expect(v.output).toContain(`revision=${r.revision}`);
+
+    await rm(join(out, "revisions", r.revision, "teams", "MIN.json"));
+    const broken = verifyDist(out);
+    expect(broken.code).toBe(1);
+    expect(broken.output).toMatch(/teams\/MIN\.json is missing/);
+
+    // Traversal / invalid tricode in baselines.json must be rejected by verify-dist.
+    const baselinesPath = join(out, "revisions", r.revision, "baselines.json");
+    const mutated = { ...baselines, teams: [{ ...baselines.teams[0], tricode: "../baselines" }] };
+    await writeFile(baselinesPath, JSON.stringify(mutated));
+    const traversal = verifyDist(out);
+    expect(traversal.code).toBe(1);
+    expect(traversal.output).toMatch(/invalid team tricode/);
   });
 
   it("is deterministic: identical inputs emit the exact same revision and bytes", async () => {
@@ -257,6 +315,59 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     await validatePublished(out);
     expect(requests).toContain("/manifest.json");
     expect(requests).toContain(`/revisions/${a.revision}/index.json`);
+    // Slice 2 prior revision: season artifacts carried forward too.
+    expect(requests).toContain(`/revisions/${a.revision}/baselines.json`);
+    expect(existsSync(join(out, "revisions", a.revision, "baselines.json"))).toBe(true);
+    expect(requests).toContain(`/revisions/${a.revision}/teams/DEN.json`);
+    expect(verifyDist(out).code).toBe(0);
+  });
+
+  it.each([
+    ["404", false],
+    ["text/html SPA fallback", true],
+  ])("carries forward a legacy Slice 1 previous revision (baselines.json answers %s)", async (_label, spa) => {
+    const published = await makeTempDir();
+    const a = await bake(published, [FLAGSHIP, CONTROL]);
+    await makeLegacy(published, a.revision);
+    const origin = await serve(published, (p) => spa && p.endsWith("/baselines.json"));
+
+    const out = await makeTempDir();
+    const b = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin: origin });
+    expect(b.previousRevision).toBe(a.revision);
+    expect(requests).toContain(`/revisions/${a.revision}/baselines.json`);
+    expect(await snapshot(join(out, "revisions", a.revision))).toEqual(await snapshot(join(published, "revisions", a.revision)));
+    expect(existsSync(join(out, "revisions", a.revision, "baselines.json"))).toBe(false);
+    expect(existsSync(join(out, "revisions", b.revision, "baselines.json"))).toBe(true);
+    await validatePublished(out);
+    const v = verifyDist(out);
+    expect(v.code, v.output).toBe(0);
+  });
+
+  it("fails closed when a Slice 2 previous revision lists a team file that is missing (zero writes)", async () => {
+    const published = await makeTempDir();
+    const a = await bake(published, [FLAGSHIP, CONTROL]);
+    await rm(join(published, "revisions", a.revision, "teams", "HOU.json"));
+    const origin = await serve(published, () => false);
+
+    const out = await makeTempDir();
+    const err = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin: origin }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BakeAbortError);
+    expect((err as Error).message).toMatch(new RegExp(`previous revision ${a.revision} could not be restored`));
+    expect(requests).toContain(`/revisions/${a.revision}/teams/HOU.json`);
+    expect(await snapshot(out)).toEqual({});
+  });
+
+  it("fails closed when a previous revision has corrupt literal-null baselines.json (zero writes)", async () => {
+    const published = await makeTempDir();
+    const a = await bake(published, [FLAGSHIP, CONTROL]);
+    await writeFile(join(published, "revisions", a.revision, "baselines.json"), "null\n");
+    const origin = await serve(published, () => false);
+
+    const out = await makeTempDir();
+    const err = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin: origin }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BakeAbortError);
+    expect((err as Error).message).toMatch(new RegExp(`previous revision ${a.revision} could not be restored`));
+    expect(await snapshot(out)).toEqual({});
   });
 
   it("rejects a text/html manifest (SPA fallback) with zero writes", async () => {
