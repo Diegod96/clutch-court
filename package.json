@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "bake": "tsx src/bake/cli.ts",
     "fixtures:extract": "node --experimental-strip-types scripts/extract-fixtures.ts",
     "fixtures:generate": "node --experimental-strip-types scripts/generate-synthetic-fixtures.ts"
   },
@@ -43,6 +44,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "happy-dom": "^21.0.4",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2",
