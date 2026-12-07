@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Post-build gate for the static bundle: `node scripts/verify-dist.mjs [dir]` (default "dist").
-// Checks manifest + revision integrity and keeps the file count under the Cloudflare
-// Workers Static Assets cap (20,000) with a safety margin (< 15,000).
-import { appendFileSync, readFileSync, readdirSync, statSync } from "node:fs";
+// Checks manifest + revision integrity (game bundles, Slice 2 baselines + team profiles) and keeps the
+// file count under the Cloudflare Workers Static Assets cap (20,000) with a safety margin (< 15,000).
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const MAX_FILES = 15000;
@@ -47,6 +47,32 @@ for (const rev of previousRevision == null ? [revision] : [revision, previousRev
       fail(`${gamePath} is missing (listed in ${revDir}/index.json)`);
     }
     if (size === 0) fail(`${gamePath} is empty`);
+  }
+  // Slice 2 season artifacts: required on the active revision; a carried-forward legacy Slice 1
+  // previous revision (no baselines.json) is allowed.
+  const baselinesPath = join(revDir, "baselines.json");
+  if (rev !== revision && !existsSync(baselinesPath)) continue;
+  const baselines = readJson(baselinesPath);
+  if (baselines?.revision !== rev) fail(`${baselinesPath} has revision=${baselines?.revision}, expected ${rev}`);
+  if (!Array.isArray(baselines.teams)) fail(`${baselinesPath} has no teams array`);
+  const seenTeams = new Set();
+  for (const team of baselines.teams) {
+    if (typeof team?.tricode !== "string" || !/^[A-Z]{2,4}$/.test(team.tricode)) {
+      fail(`${baselinesPath} has invalid team tricode=${JSON.stringify(team?.tricode)}`);
+    }
+    if (seenTeams.has(team.tricode)) fail(`${baselinesPath} has duplicate team tricode=${team.tricode}`);
+    seenTeams.add(team.tricode);
+    const teamPath = join(revDir, "teams", `${team.tricode}.json`);
+    let st;
+    try {
+      st = statSync(teamPath);
+    } catch {
+      fail(`${teamPath} is missing (listed in ${baselinesPath})`);
+    }
+    if (!st.isFile() || st.size === 0) fail(`${teamPath} is missing or empty`);
+    const profile = readJson(teamPath);
+    if (profile?.revision !== rev || profile?.tricode !== team.tricode)
+      fail(`${teamPath} has revision=${profile?.revision} tricode=${profile?.tricode}, expected ${rev} ${team.tricode}`);
   }
 }
 

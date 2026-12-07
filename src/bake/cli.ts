@@ -13,11 +13,17 @@ import {
   type Manifest,
   ManifestSchema,
   type PublishedDiagnosis,
+  type SeasonBaselines,
+  SeasonBaselinesSchema,
+  type TeamShotProfile,
+  TeamShotProfileSchema,
 } from "../shared/schemas.js";
+import { BASELINE_VERSION } from "../shared/hexbin.js";
 import { type AiBudget, diagnoseGameBundle, loadDiagnosisCache, saveDiagnosisCache, seedCacheFromBundles } from "./ai/cache.js";
 import { PROMPT_VERSION } from "./ai/graph.js";
 import { configureTracing, createProviderRunner, type StructuredDiagnosisRunner } from "./ai/providers.js";
 import { type DuckDbBakeResult, gameIndexEntry, runDuckDbBake, SCHEMA_VERSION } from "./duckdb.js";
+import { buildSeasonShotArtifacts } from "./seasonShots.js";
 import { type BakeSources, FIXTURE_GAME_DATES, fetchLiveSources, loadFixtureSources, REPO_ROOT } from "./sources.js";
 
 export const MAX_OUTPUT_FILES = 15_000;
@@ -95,11 +101,15 @@ const canonical = (v: unknown): unknown => {
 };
 export const stableStringify = (v: unknown) => JSON.stringify(canonical(v));
 
-/** `sha256_8` over canonical game JSONs + index entries (no timestamps, no revision). */
+/**
+ * `sha256_8` over canonical game JSONs + index entries (no timestamps, no revision). The season baseline
+ * version is part of the input, so a Slice 2 bake never reuses a Slice 1 revision id for the same games.
+ */
 export function contentHash(games: readonly GameBundle[]): string {
   const sorted = [...games].sort((a, b) => a.gameId.localeCompare(b.gameId));
   const payload = stableStringify({
     schemaVersion: SCHEMA_VERSION,
+    baselineVersion: BASELINE_VERSION,
     index: sorted.map(gameIndexEntry),
     games: sorted,
   });
@@ -108,10 +118,17 @@ export function contentHash(games: readonly GameBundle[]): string {
 
 // ---------- Previous-revision sources ----------
 
+/** Slice 2 season artifacts; null for a legacy Slice 1 revision (no `baselines.json`). */
+interface SeasonData {
+  baselines: SeasonBaselines;
+  teams: TeamShotProfile[];
+}
+
 interface RevisionData {
   revision: string;
   index: GameIndex;
   games: GameBundle[];
+  season: SeasonData | null;
 }
 
 const isUrl = (s: string) => /^https?:\/\//i.test(s);
@@ -125,8 +142,40 @@ async function fetchJson(url: string, fetchImpl: typeof fetch): Promise<unknown>
   return res.json();
 }
 
+/** undefined on 404 or a text/html SPA fallback (Cloudflare serves index.html for missing assets). */
+async function fetchOptionalJson(url: string, fetchImpl: typeof fetch): Promise<unknown> {
+  const res = await fetchImpl(url);
+  if (res.status === 404) return undefined;
+  if (!res.ok) throw new Error(`GET ${url} -> ${res.status}`);
+  if ((res.headers.get("content-type") ?? "").toLowerCase().includes("text/html")) return undefined;
+  return res.json();
+}
+
 async function readJson(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, "utf8"));
+}
+
+async function readOptionalJson(path: string): Promise<unknown> {
+  return existsSync(path) ? readJson(path) : undefined;
+}
+
+/**
+ * Parses an optional `baselines.json` and loads every team file it lists. Absent -> null (legacy Slice 1).
+ * Present -> fail closed on a revision mismatch, corrupt JSON (including literal `null`), or any missing/invalid team file.
+ */
+async function loadSeason(rev: string, rawBaselines: unknown, readTeam: (tricode: string) => Promise<unknown>): Promise<SeasonData | null> {
+  if (rawBaselines === undefined) return null;
+  const baselines = SeasonBaselinesSchema.parse(rawBaselines);
+  if (baselines.revision !== rev) throw new Error(`baselines.json revision ${baselines.revision} != ${rev}`);
+  const teams: TeamShotProfile[] = [];
+  for (const t of baselines.teams) {
+    const profile = TeamShotProfileSchema.parse(await readTeam(t.tricode));
+    if (profile.revision !== rev || profile.tricode !== t.tricode || profile.teamId !== t.teamId) {
+      throw new Error(`teams/${t.tricode}.json has revision ${profile.revision} tricode ${profile.tricode} teamId ${profile.teamId}`);
+    }
+    teams.push(profile);
+  }
+  return { baselines, teams };
 }
 
 interface RevisionSource {
@@ -146,7 +195,10 @@ const dirSource = (root: string): RevisionSource => ({
       if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
       games.push(b);
     }
-    return { revision: rev, index, games };
+    const season = await loadSeason(rev, await readOptionalJson(join(dir, "baselines.json")), (tri) =>
+      readJson(join(dir, "teams", `${tri}.json`)),
+    );
+    return { revision: rev, index, games, season };
   },
 });
 
@@ -161,7 +213,10 @@ const httpSource = (origin: string, fetchImpl: typeof fetch): RevisionSource => 
       if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
       games.push(b);
     }
-    return { revision: rev, index, games };
+    const season = await loadSeason(rev, await fetchOptionalJson(`${base}/baselines.json`, fetchImpl), (tri) =>
+      fetchJson(`${base}/teams/${encodeURIComponent(tri)}.json`, fetchImpl),
+    );
+    return { revision: rev, index, games, season };
   },
 });
 
@@ -206,6 +261,11 @@ async function writeRevisionDir(dir: string, data: RevisionData): Promise<void> 
   await mkdir(join(dir, "games"), { recursive: true });
   await writeFile(join(dir, "index.json"), toJson(data.index));
   for (const g of data.games) await writeFile(join(dir, "games", `${g.gameId}.json`), toJson(g));
+  if (data.season) {
+    await mkdir(join(dir, "teams"), { recursive: true });
+    await writeFile(join(dir, "baselines.json"), toJson(data.season.baselines));
+    for (const t of data.season.teams) await writeFile(join(dir, "teams", `${t.tricode}.json`), toJson(t));
+  }
 }
 
 async function replaceDir(staged: string, target: string): Promise<void> {
@@ -350,7 +410,8 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   const latestGameDate = bundles.reduce((max, b) => (b.gameDate > max ? b.gameDate : max), "") || checkedAt.slice(0, 10);
   const revision = `${latestGameDate}-${contentHash(bundles)}`;
   const index: GameIndex = GameIndexSchema.parse({ revision, schemaVersion: SCHEMA_VERSION, games: bundles.map(gameIndexEntry) });
-  const current: RevisionData = { revision, index, games: bundles };
+  const { baselines, teamProfiles } = buildSeasonShotArtifacts(bundles, { revision, schemaVersion: SCHEMA_VERSION });
+  const current: RevisionData = { revision, index, games: bundles, season: { baselines, teams: [...teamProfiles.values()] } };
 
   // Previous revision to keep alongside current (carry-forward on a no-op run).
   let previousRevision: string | null = null;
@@ -394,7 +455,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   // Gate 4: projected file count.
   const keep = new Set([revision, ...(previousRevision ? [previousRevision] : [])]);
   const untouched = await countFiles(outDir, (rel) => rel === "manifest.json" || rel === "revisions" || rel.startsWith(".staging-"));
-  const revFiles = (d: RevisionData | null) => (d ? 1 + d.games.length : 0);
+  const revFiles = (d: RevisionData | null) => (d ? 1 + d.games.length + (d.season ? 1 + d.season.teams.length : 0) : 0);
   const projected = untouched + 1 + revFiles(current) + revFiles(previous);
   if (projected >= MAX_OUTPUT_FILES) reasons.push(`projected output file count ${projected} >= ${MAX_OUTPUT_FILES}`);
   if (reasons.length > 0) throw new BakeAbortError(reasons);
@@ -421,6 +482,12 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
         const b = GameBundleSchema.parse(await readJson(join(dir, "games", `${g.gameId}.json`)));
         if (b.gameId !== g.gameId) throw new Error(`build gate: ${dir}/games/${g.gameId}.json has gameId ${b.gameId}`);
       }
+      // Season artifacts: required on the current revision, optional on a carried-forward legacy Slice 1 one.
+      const rawBaselines = await readOptionalJson(join(dir, "baselines.json"));
+      if (rawBaselines === undefined && rev === revision) throw new Error(`build gate: missing ${dir}/baselines.json`);
+      await loadSeason(rev, rawBaselines, (tri) => readJson(join(dir, "teams", `${tri}.json`))).catch((err: unknown) => {
+        throw new Error(`build gate: ${dir}: ${String(err)}`);
+      });
     }
 
     const tmpManifest = join(staging, "manifest.json");
