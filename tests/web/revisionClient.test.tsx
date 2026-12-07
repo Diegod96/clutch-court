@@ -4,11 +4,15 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   APP_SCHEMA_VERSION,
+  BaselinesUnavailableError,
+  baselinesUrl,
   GameNotFoundError,
   MAX_SKEW_RETRIES,
   RevisionClient,
   SchemaMismatchError,
   SkewExhaustedError,
+  TeamNotFoundError,
+  teamProfileUrl,
   attachPreloadErrorHandler,
 } from "../../src/web/data/revisionClient.js";
 
@@ -22,6 +26,10 @@ const BASE_INDEX = readJson(`public/revisions/${FIXTURE_REVISION}/index.json`) a
 const BUNDLE_110 = readJson(`public/revisions/${FIXTURE_REVISION}/games/0022600110.json`);
 const BUNDLE_181 = readJson(`public/revisions/${FIXTURE_REVISION}/games/0022600181.json`);
 
+const BASELINES = readJson(`public/revisions/${FIXTURE_REVISION}/baselines.json`) as Record<string, unknown>;
+const TEAM_JSON = (tricode: string) =>
+  readJson(`public/revisions/${FIXTURE_REVISION}/teams/${tricode}.json`) as Record<string, unknown>;
+
 const G1 = "0022600110";
 const G2 = "0022600181";
 
@@ -31,6 +39,9 @@ const manifestFor = (revision: string, schemaVersion = APP_SCHEMA_VERSION) => ({
   schemaVersion,
 });
 const indexFor = (revision: string, schemaVersion = APP_SCHEMA_VERSION) => ({ ...BASE_INDEX, revision, schemaVersion });
+
+const baselinesFor = (revision: string) => ({ ...BASELINES, revision });
+const teamFor = (revision: string, tricode: string) => ({ ...TEAM_JSON(tricode), revision });
 
 // ---------- Fake fetch ----------
 
@@ -451,6 +462,327 @@ describe("RevisionClient.loadGame", () => {
     const c2 = client(fWrongSchema.fn, { onSchemaMismatch });
     await expect(c2.loadGame(G1)).rejects.toBeInstanceOf(SchemaMismatchError);
     expect(onSchemaMismatch).not.toHaveBeenCalled();
+  });
+});
+
+// ---------- loadBaselines ----------
+
+const bUrl = (rev: string) => baselinesUrl(rev);
+const tUrl = (rev: string, tricode: string) => teamProfileUrl(rev, tricode);
+
+describe("RevisionClient.loadBaselines", () => {
+  it("exposes revision-scoped URL helpers", () => {
+    expect(baselinesUrl("rev-a")).toBe("/revisions/rev-a/baselines.json");
+    expect(teamProfileUrl("rev-a", "DEN")).toBe("/revisions/rev-a/teams/DEN.json");
+  });
+
+  it("pins the revision first, parses baselines, caches per revision, and dedupes concurrent loads", async () => {
+    const f = fakeFetch({
+      "/manifest.json": sequence(["rev-a", "rev-b"]),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+      [indexUrl("rev-b")]: () => json(indexFor("rev-b")),
+      [bUrl("rev-a")]: () => json(baselinesFor("rev-a")),
+      [bUrl("rev-b")]: () => json(baselinesFor("rev-b")),
+    });
+    const c = client(f.fn);
+    const [a, b] = await Promise.all([c.loadBaselines(), c.loadBaselines()]);
+    expect(a).toBe(b);
+    expect(a.revision).toBe("rev-a");
+    expect(a.leagueZonePriors.rim).toBeCloseTo(0.6683, 4);
+    expect(urls(f.calls)).toEqual(["/manifest.json", indexUrl("rev-a"), bUrl("rev-a")]);
+
+    f.calls.length = 0;
+    expect(await c.loadBaselines()).toBe(a);
+    expect(f.calls).toHaveLength(0);
+
+    // A revision switch invalidates the cache.
+    await c.loadIndex({ force: true });
+    const next = await c.loadBaselines();
+    expect(next.revision).toBe("rev-b");
+    expect(urls(f.calls)).toEqual(["/manifest.json", indexUrl("rev-b"), bUrl("rev-b")]);
+  });
+
+  it("rejects baselines whose revision disagrees with the active revision", async () => {
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+      [bUrl("rev-a")]: () => json(baselinesFor("rev-z")),
+    });
+    await expect(client(f.fn).loadBaselines()).rejects.toThrow("Baselines revision rev-z does not match rev-a");
+  });
+
+  it.each([
+    ["404", notFound],
+    ["200 text/html", html],
+  ])("legacy Slice 1 revision (%s, manifest unchanged) throws BaselinesUnavailableError after one manifest check", async (_l, miss) => {
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+      [bUrl("rev-a")]: miss,
+    });
+    const c = client(f.fn);
+    const err = await c.loadBaselines().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BaselinesUnavailableError);
+    expect(err).toMatchObject({ revision: "rev-a" });
+    expect(urls(f.calls)).toEqual(["/manifest.json", indexUrl("rev-a"), bUrl("rev-a"), "/manifest.json"]);
+    expect(c.getActiveRevision()).toBe("rev-a");
+  });
+
+  it("recovers from deploy skew: follows the new manifest, commits its index, and loads its baselines", async () => {
+    const f = fakeFetch({
+      "/manifest.json": sequence(["rev-a", "rev-b"]),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+      [indexUrl("rev-b")]: () => json(indexFor("rev-b")),
+      [bUrl("rev-a")]: html,
+      [bUrl("rev-b")]: () => json(baselinesFor("rev-b")),
+    });
+    const c = client(f.fn);
+    const seen: string[] = [];
+    c.subscribe((snap) => seen.push(snap.manifest.revision));
+    const data = await c.loadBaselines();
+    expect(data.revision).toBe("rev-b");
+    expect(c.getActiveRevision()).toBe("rev-b");
+    expect(seen).toEqual(["rev-a", "rev-b"]);
+    expect(urls(f.calls)).toEqual([
+      "/manifest.json",
+      indexUrl("rev-a"),
+      bUrl("rev-a"),
+      "/manifest.json",
+      indexUrl("rev-b"),
+      bUrl("rev-b"),
+    ]);
+  });
+
+  it(`stops persistent baselines skew after MAX_SKEW_RETRIES (${MAX_SKEW_RETRIES})`, async () => {
+    const revs = ["rev-a", "rev-b", "rev-c", "rev-d", "rev-e"];
+    const routes: Record<string, () => Reply> = { "/manifest.json": sequence(revs) };
+    for (const r of revs) {
+      routes[indexUrl(r)] = () => json(indexFor(r));
+      routes[bUrl(r)] = html;
+    }
+    const err = await client(fakeFetch(routes).fn).loadBaselines().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SkewExhaustedError);
+    expect((err as SkewExhaustedError).retries).toBe(MAX_SKEW_RETRIES);
+  });
+
+  it("recoverSkew: false treats a miss as unavailable without a manifest check (Film Room decoration)", async () => {
+    const f = fakeFetch({
+      "/manifest.json": sequence(["rev-a", "rev-b"]),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+      [bUrl("rev-a")]: html,
+    });
+    const c = client(f.fn);
+    await c.loadIndex();
+    f.calls.length = 0;
+    await expect(c.loadBaselines({ recoverSkew: false })).rejects.toBeInstanceOf(BaselinesUnavailableError);
+    expect(urls(f.calls)).toEqual([bUrl("rev-a")]);
+    expect(c.getActiveRevision()).toBe("rev-a");
+  });
+
+  it("lets one caller abort without cancelling the shared load", async () => {
+    let release: ((reply: Reply) => void) | undefined;
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+      [bUrl("rev-a")]: () =>
+        new Promise<Reply>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const c = client(f.fn);
+    const controller = new AbortController();
+    const aborted = c.loadBaselines({ signal: controller.signal });
+    const other = c.loadBaselines();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    controller.abort(new Error("left /shots"));
+    await expect(aborted).rejects.toThrow("left /shots");
+    release?.(json(baselinesFor("rev-a")));
+    expect((await other).revision).toBe("rev-a");
+    expect(f.calls.filter((call) => call.url === bUrl("rev-a"))).toHaveLength(1);
+  });
+});
+
+// ---------- loadTeamProfiles ----------
+
+describe("RevisionClient.loadTeamProfiles", () => {
+  const seasonRoutes = (rev: string, extra: Record<string, (call: Call) => Reply | Promise<Reply>> = {}) => ({
+    [indexUrl(rev)]: () => json(indexFor(rev)),
+    [bUrl(rev)]: () => json(baselinesFor(rev)),
+    [tUrl(rev, "DEN")]: () => json(teamFor(rev, "DEN")),
+    [tUrl(rev, "HOU")]: () => json(teamFor(rev, "HOU")),
+    [tUrl(rev, "MIN")]: () => json(teamFor(rev, "MIN")),
+    ...extra,
+  });
+
+  it("fetches every tricode of a traded player concurrently (deduped) and caches them", async () => {
+    const f = fakeFetch({ "/manifest.json": () => json(manifestFor("rev-a")), ...seasonRoutes("rev-a") });
+    const c = client(f.fn);
+    const profiles = await c.loadTeamProfiles(["DEN", "HOU", "DEN"]);
+    expect(profiles?.map((p) => p.tricode)).toEqual(["DEN", "HOU"]);
+    expect(f.calls.filter((call) => call.url.includes("/teams/")).map((call) => call.url)).toEqual([
+      tUrl("rev-a", "DEN"),
+      tUrl("rev-a", "HOU"),
+    ]);
+
+    f.calls.length = 0;
+    const again = await c.loadTeamProfile("HOU");
+    expect(again).toBe(profiles?.[1]);
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("invalidates cached teams when the active revision switches", async () => {
+    const f = fakeFetch({
+      "/manifest.json": sequence(["rev-a", "rev-b"]),
+      ...seasonRoutes("rev-a"),
+      ...seasonRoutes("rev-b"),
+    });
+    const c = client(f.fn);
+    const first = await c.loadTeamProfile("DEN");
+    expect(first?.revision).toBe("rev-a");
+    await c.loadIndex({ force: true });
+    f.calls.length = 0;
+    const second = await c.loadTeamProfile("DEN");
+    expect(second?.revision).toBe("rev-b");
+    expect(urls(f.calls)).toEqual([bUrl("rev-b"), tUrl("rev-b", "DEN")]);
+  });
+
+  it("throws TeamNotFoundError for malformed tricodes (no fetch) and tricodes missing from baselines.teams", async () => {
+    const f = fakeFetch({ "/manifest.json": () => json(manifestFor("rev-a")), ...seasonRoutes("rev-a") });
+    const c = client(f.fn);
+    const malformed = await c.loadTeamProfiles(["den"]).catch((e: unknown) => e);
+    expect(malformed).toBeInstanceOf(TeamNotFoundError);
+    expect(malformed).toMatchObject({ tricode: "den" });
+    expect(f.calls).toHaveLength(0);
+
+    const unknown = await c.loadTeamProfiles(["DEN", "BOS"]).catch((e: unknown) => e);
+    expect(unknown).toBeInstanceOf(TeamNotFoundError);
+    expect(unknown).toMatchObject({ tricode: "BOS", revision: "rev-a" });
+    expect(urls(f.calls).some((u) => u.includes("/teams/"))).toBe(false);
+  });
+
+  it("throws TeamNotFoundError when a listed team file is still missing on the latest manifest", async () => {
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      ...seasonRoutes("rev-a", { [tUrl("rev-a", "HOU")]: html }),
+    });
+    const err = await client(f.fn).loadTeamProfiles(["DEN", "HOU"]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TeamNotFoundError);
+    expect(err).toMatchObject({ tricode: "HOU", revision: "rev-a" });
+  });
+
+  it("recovers from deploy skew on a team file and retries against the new revision", async () => {
+    const f = fakeFetch({
+      "/manifest.json": sequence(["rev-a", "rev-b"]),
+      ...seasonRoutes("rev-a", { [tUrl("rev-a", "DEN")]: html }),
+      ...seasonRoutes("rev-b"),
+    });
+    const c = client(f.fn);
+    const profiles = await c.loadTeamProfiles(["DEN"]);
+    expect(profiles?.[0]?.revision).toBe("rev-b");
+    expect(c.getActiveRevision()).toBe("rev-b");
+    expect(urls(f.calls)).toEqual([
+      "/manifest.json",
+      indexUrl("rev-a"),
+      bUrl("rev-a"),
+      tUrl("rev-a", "DEN"),
+      "/manifest.json",
+      indexUrl("rev-b"),
+      bUrl("rev-b"),
+      tUrl("rev-b", "DEN"),
+    ]);
+  });
+
+  it("a newer selection aborts and supersedes the old one (null) without cancelling siblings within a call", async () => {
+    /** One deferred resolver per DEN fetch, in request order. */
+    const denReleases: Array<(reply: Reply) => void> = [];
+    const signals: Record<string, AbortSignal | undefined> = {};
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      ...seasonRoutes("rev-a", {
+        [tUrl("rev-a", "DEN")]: ({ init }) => {
+          signals.DEN = init?.signal ?? undefined;
+          return new Promise<Reply>((resolve) => {
+            denReleases.push(resolve);
+          });
+        },
+        [tUrl("rev-a", "HOU")]: ({ init }) => {
+          signals.HOU = init?.signal ?? undefined;
+          return json(teamFor("rev-a", "HOU"));
+        },
+      }),
+    });
+    const c = client(f.fn);
+
+    // Siblings: HOU resolves first, DEN later; neither cancels the other.
+    const traded = c.loadTeamProfiles(["DEN", "HOU"]);
+    await vi.waitFor(() => expect(denReleases).toHaveLength(1));
+    expect(signals.HOU?.aborted).toBe(false);
+    expect(signals.DEN?.aborted).toBe(false);
+    denReleases[0]?.(json(teamFor("rev-a", "DEN")));
+    expect((await traded)?.map((p) => p.tricode)).toEqual(["DEN", "HOU"]);
+
+    // Supersede: a fresh client so DEN is not cached.
+    const c2 = client(f.fn);
+    const stale = c2.loadTeamProfiles(["DEN", "HOU"]);
+    await vi.waitFor(() => expect(denReleases).toHaveLength(2));
+    const fresh = c2.loadTeamProfiles(["MIN"]);
+    expect(signals.DEN?.aborted).toBe(true);
+    expect((await fresh)?.map((p) => p.tricode)).toEqual(["MIN"]);
+    denReleases[1]?.(json(teamFor("rev-a", "DEN")));
+    await expect(stale).resolves.toBeNull();
+  });
+
+  it("rethrows when the caller's own signal aborts", async () => {
+    let release: ((reply: Reply) => void) | undefined;
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      ...seasonRoutes("rev-a", {
+        [tUrl("rev-a", "DEN")]: () =>
+          new Promise<Reply>((resolve) => {
+            release = resolve;
+          }),
+      }),
+    });
+    const controller = new AbortController();
+    const p = client(f.fn).loadTeamProfiles(["DEN"], { signal: controller.signal });
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    controller.abort(new Error("route left"));
+    release?.(json(teamFor("rev-a", "DEN")));
+    await expect(p).rejects.toThrow("route left");
+  });
+
+  it("propagates BaselinesUnavailableError on a legacy Slice 1 revision", async () => {
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+      [bUrl("rev-a")]: notFound,
+    });
+    await expect(client(f.fn).loadTeamProfile("DEN")).rejects.toBeInstanceOf(BaselinesUnavailableError);
+  });
+
+  it("rejects immediately on an already-aborted signal with zero fetches and without cancelling active loads", async () => {
+    let releaseDen: ((reply: Reply) => void) | undefined;
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      ...seasonRoutes("rev-a", {
+        [tUrl("rev-a", "DEN")]: () =>
+          new Promise<Reply>((resolve) => {
+            releaseDen = resolve;
+          }),
+      }),
+    });
+    const c = client(f.fn);
+    const active = c.loadTeamProfiles(["DEN"]);
+    await vi.waitFor(() => expect(releaseDen).toBeTypeOf("function"));
+    const callsBefore = f.calls.length;
+
+    const aborted = new AbortController();
+    aborted.abort(new Error("pre-aborted"));
+    await expect(c.loadTeamProfiles(["HOU"], { signal: aborted.signal })).rejects.toThrow("pre-aborted");
+    expect(f.calls.length).toBe(callsBefore);
+
+    releaseDen?.(json(teamFor("rev-a", "DEN")));
+    expect((await active)?.map((p) => p.tricode)).toEqual(["DEN"]);
   });
 });
 

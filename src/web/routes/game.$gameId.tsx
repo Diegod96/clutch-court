@@ -24,7 +24,7 @@ import { MarginStintTimeline } from "../components/MarginStintTimeline.js";
 import { PlayList } from "../components/PlayList.js";
 import { ShotDietSlope } from "../components/ShotDietSlope.js";
 import { GameNotFoundError, SkewExhaustedError } from "../data/revisionClient.js";
-import { formatSigned } from "../data/templates.js";
+import { formatSigned, type HalfCourtZone } from "../data/templates.js";
 import { useRevisionClient } from "../router.js";
 
 const routeApi = getRouteApi("/game/$gameId");
@@ -34,7 +34,7 @@ type ActivePreset = WindowPreset | "custom";
 
 type LoadState =
   | { status: "loading" }
-  | { status: "ready"; bundle: GameBundle; manifest: Manifest }
+  | { status: "ready"; bundle: GameBundle; manifest: Manifest; leagueZoneFg: Record<HalfCourtZone, number> | undefined }
   | { status: "not_found"; gameId: string; revision: string }
   | { status: "error"; message: string; skew: boolean };
 
@@ -99,10 +99,18 @@ export function FilmRoomPage() {
     setState({ status: "loading" });
     client
       .loadGame(gameId, { signal: controller.signal })
-      .then((result) => {
+      .then(async (result) => {
         // null → superseded by a newer request.
         if (result === null || controller.signal.aborted) return;
-        setState({ status: "ready", bundle: result.bundle, manifest: result.manifest });
+        // Optional season priors for the zone shading: a miss never moves the pinned revision (no skew recovery)
+        // and degrades to the static fallback, so legacy Slice 1 revisions render unchanged.
+        const baselines = await client
+          .loadBaselines({ signal: controller.signal, recoverSkew: false })
+          .catch(() => null);
+        if (controller.signal.aborted) return;
+        const leagueZoneFg =
+          baselines?.revision === result.manifest.revision ? baselines.leagueZonePriors : undefined;
+        setState({ status: "ready", bundle: result.bundle, manifest: result.manifest, leagueZoneFg });
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -171,10 +179,25 @@ export function FilmRoomPage() {
     );
   }
 
-  return <FilmRoom key={state.bundle.gameId} bundle={state.bundle} manifest={state.manifest} />;
+  return (
+    <FilmRoom
+      key={state.bundle.gameId}
+      bundle={state.bundle}
+      manifest={state.manifest}
+      leagueZoneFg={state.leagueZoneFg}
+    />
+  );
 }
 
-function FilmRoom({ bundle, manifest }: { bundle: GameBundle; manifest: Manifest }) {
+function FilmRoom({
+  bundle,
+  manifest,
+  leagueZoneFg,
+}: {
+  bundle: GameBundle;
+  manifest: Manifest;
+  leagueZoneFg: Record<HalfCourtZone, number> | undefined;
+}) {
   const search = routeApi.useSearch();
   const navigate = routeApi.useNavigate();
   const [expandedNotice, setExpandedNotice] = useState<string | null>(null);
@@ -385,6 +408,7 @@ function FilmRoom({ bundle, manifest }: { bundle: GameBundle; manifest: Manifest
             citedActionNumbers={citedActionNumbers}
             onSelectPlay={onSelectPlay}
             activePlayIsNonShot={activePlayIsNonShot}
+            leagueZoneFg={leagueZoneFg}
           />
         </section>
         <section className="card p-4">

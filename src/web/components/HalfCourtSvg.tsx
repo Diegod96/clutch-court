@@ -3,7 +3,16 @@ import type { JSX } from "react";
 import { scaleDiverging } from "d3-scale";
 import { interpolateRdBu } from "d3-scale-chromatic";
 import type { BakedShot } from "../../shared/schemas.js";
-import { HALF_COURT_ZONES, ZONE_LABELS, formatClock, formatPct, formatPeriodLabel, formatSigned, summarizeShots } from "../data/templates.js";
+import {
+  HALF_COURT_ZONES,
+  LEAGUE_AVG_ZONE_FG,
+  ZONE_LABELS,
+  formatClock,
+  formatPct,
+  formatPeriodLabel,
+  formatSigned,
+  summarizeShots,
+} from "../data/templates.js";
 import type { HalfCourtZone } from "../data/templates.js";
 
 export interface HalfCourtSvgProps {
@@ -14,10 +23,13 @@ export interface HalfCourtSvgProps {
   citedActionNumbers: readonly number[];
   onSelectPlay: (actionNumber: number) => void;
   activePlayIsNonShot?: boolean;
+  /** League zone FG% for the zone shading; defaults to the static fallback when season baselines are unavailable. */
+  leagueZoneFg?: Record<HalfCourtZone, number>;
 }
 
-const HOOP_X = 250;
-const HOOP_Y = 52.5;
+/** Court units (10 = 1 ft) of the hoop inside the shared 500×470 half-court viewBox. */
+export const HOOP_X = 250;
+export const HOOP_Y = 52.5;
 
 const CHIP_LABEL: Record<HalfCourtZone, string> = {
   rim: "Rim",
@@ -39,11 +51,12 @@ const ZONE_PATHS: Record<HalfCourtZone, string> = {
   above_break_3: "M0 142 H30 A237.5 237.5 0 0 0 470 142 H500 V470 H0 Z",
 };
 
-const deltaColor = scaleDiverging<string>([-0.2, 0, 0.2], interpolateRdBu).clamp(true);
+/** `interpolateRdBu` runs red (0) → blue (1), so the domain is reversed: above league is warm, below is cool. */
+export const zoneDeltaColor = scaleDiverging<string>([0.2, 0, -0.2], interpolateRdBu).clamp(true);
 
 const xPath = (x: number, y: number, s: number) => `M${x - s} ${y - s} L${x + s} ${y + s} M${x + s} ${y - s} L${x - s} ${y + s}`;
 
-function CourtLines(): JSX.Element {
+export function CourtLines(): JSX.Element {
   const line = "fill-none stroke-zinc-500/60";
   return (
     <g pointerEvents="none" strokeWidth={2.2}>
@@ -63,8 +76,17 @@ function CourtLines(): JSX.Element {
 }
 
 export function HalfCourtSvg(props: HalfCourtSvgProps): JSX.Element {
-  const { shots, focusTeamTricode, windowLabel, activePlayActionNumber, citedActionNumbers, onSelectPlay, activePlayIsNonShot } = props;
-  const summary = useMemo(() => summarizeShots(shots), [shots]);
+  const {
+    shots,
+    focusTeamTricode,
+    windowLabel,
+    activePlayActionNumber,
+    citedActionNumbers,
+    onSelectPlay,
+    activePlayIsNonShot,
+    leagueZoneFg = LEAGUE_AVG_ZONE_FG,
+  } = props;
+  const summary = useMemo(() => summarizeShots(shots, undefined, leagueZoneFg), [shots, leagueZoneFg]);
   const cited = useMemo(() => new Set(citedActionNumbers), [citedActionNumbers]);
   const plotted = shots.filter((s) => s.zone !== "unknown");
 
@@ -96,7 +118,7 @@ export function HalfCourtSvg(props: HalfCourtSvgProps): JSX.Element {
                 key={zone}
                 d={ZONE_PATHS[zone]}
                 fillRule="evenodd"
-                fill={delta === null ? "transparent" : deltaColor(delta)}
+                fill={delta === null ? "transparent" : zoneDeltaColor(delta)}
                 fillOpacity={0.22}
                 data-zone={zone}
               >
