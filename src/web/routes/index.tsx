@@ -36,6 +36,42 @@ function KpiCard({ label, value, subtitle }: { label: string; value: number; sub
   );
 }
 
+function ExplorerSkeleton() {
+  return (
+    <div data-testid="explorer-loading" role="status" aria-label="Loading revision index" className="flex animate-pulse flex-col gap-5">
+      <div className="flex flex-col gap-2">
+        <div className="h-7 w-52 max-w-full rounded-md bg-zinc-800/80" />
+        <div className="h-4 w-96 max-w-full rounded bg-zinc-800/60" />
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="card flex flex-col gap-2 p-4">
+            <div className="h-3 w-24 rounded bg-zinc-800" />
+            <div className="h-8 w-12 rounded bg-zinc-800/80" />
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {[16, 24, 36].map((w) => (
+          <div key={w} className="h-6 rounded-full bg-zinc-800/70" style={{ width: `${w * 4}px` }} />
+        ))}
+      </div>
+      <div className="flex flex-col gap-2">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="card flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-2">
+              <div className="h-4 w-44 max-w-full rounded bg-zinc-800/80" />
+              <div className="h-3 w-28 rounded bg-zinc-800/60" />
+            </div>
+            <div className="h-5 w-36 rounded-full bg-zinc-800/70" />
+          </div>
+        ))}
+      </div>
+      <span className="sr-only">Loading revision index…</span>
+    </div>
+  );
+}
+
 const badge = "rounded-full border px-2 py-0.5 text-[11px] font-medium";
 
 function StatusBadges({ game }: { game: GameIndexEntry }) {
@@ -124,7 +160,7 @@ export function CollapseExplorerPage() {
   }, [games, filter]);
 
   if (state.status === "loading") {
-    return <div className="card p-6 text-sm text-zinc-400">Loading revision index…</div>;
+    return <ExplorerSkeleton />;
   }
   if (state.status === "error") {
     return (
