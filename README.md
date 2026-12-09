@@ -1,43 +1,79 @@
 # ClutchCourt
 
-NBA **4th-quarter collapse diagnostician**: a static film room that shows how a team blew a Q4 lead, built with TypeScript, DuckDB, and vendor-agnostic AI.
+ClutchCourt is an NBA 4th-quarter collapse film room, Empirical Bayes hexbin shot explorer, and same-night live game inspector. It is built with TypeScript, DuckDB, LangGraph, React 19, and Cloudflare Workers.
 
-## What It Does
-- **Cloud-IP-Safe NBA Data Pipeline:** A nightly bake reads the **SportsDataverse `hoopR-nba-stats-data`** Parquet releases (2026–27 season, native NBA game and player IDs) and never calls `stats.nba.com`, which blocks cloud datacenter IPs.
-- **Deterministic Collapse & Clutch Analytics:** DuckDB SQL and TypeScript compute the collapse window (eventual loser's Q4 peak lead of 8+ through the final event), Q4 vs. OT clutch splits, shot-zone shares and FG% (rim, non-rim paint, midrange, corner 3, above-the-break 3), turnover and assist rates, and verified lineup-stint on/off swings.
-- **Collapse Film Room (Vendor-Agnostic AI):** A LangGraph diagnostician picks findings and example plays from a precomputed dossier (rim-share drop, midrange surge, 3PT cold spell, turnover spike, assist-rate drop, lineup-stint swing). Every claim uses server-owned wording filled with deterministic numbers and links to verified `actionNumber` plays on the half-court and margin timeline.
-- **Season Shot Explorer (`/shots`, Slice 2):** League, team, or player hexbin shot charts (1.5 ft hexes) for the full season, 4th quarter, or clutch, colored by ΔPPS or ΔeFG% vs. league expectation for the same shot mix. Deltas are shrunk toward the league with Empirical Bayes (`k = 15` pseudo-attempts), and the bake writes `baselines.json` plus one `teams/<TRICODE>.json` per team in each revision; traded players merge their team files. Team views link back to that team's Film Room games.
+[![Live Demo](https://img.shields.io/badge/demo-live-0f766e)](https://clutch-court.clutch-court.workers.dev) [![CI](https://github.com/Diegod96/clutch-court/actions/workflows/ci.yml/badge.svg)](https://github.com/Diegod96/clutch-court/actions/workflows/ci.yml) [![Nightly Bake](https://github.com/Diegod96/clutch-court/actions/workflows/nightly-bake.yml/badge.svg)](https://github.com/Diegod96/clutch-court/actions/workflows/nightly-bake.yml) [![Data CC BY 4.0](https://img.shields.io/badge/data-CC%20BY%204.0-lightgrey)](https://creativecommons.org/licenses/by/4.0/)
 
-## Stack (Slice 1)
-- **Language & validation:** Plain TypeScript (strict) + Zod v4 contracts shared by the bake and the web app
-- **Data (batch only):** `@duckdb/node-api` nightly bake over Parquet, emitting revisioned static JSON
-- **AI (batch only):** LangGraph 1.7 three-node verify/repair graph across ≥2 swappable providers (Anthropic, OpenAI), with a deterministic fallback
-- **Frontend:** React 19 + Vite 8 + TanStack Router + Tailwind CSS v4 static SPA
-- **Hosting:** Cloudflare Workers Static Assets (assets-only, no Worker script)
+Live links: [Collapse Explorer](https://clutch-court.clutch-court.workers.dev/) | [Flagship Q4 Collapse: DEN vs NOP (OT)](https://clutch-court.clutch-court.workers.dev/game/0022600110) | [Season Shot Explorer (`/shots`)](https://clutch-court.clutch-court.workers.dev/shots?split=clutch) | [Live Tonight (`/live`)](https://clutch-court.clutch-court.workers.dev/live)
 
-## Data Sources (Dec 2026)
-- **SportsDataverse `hoopR-nba-stats-data`** releases on [`sportsdataverse/sportsdataverse-data`](https://github.com/sportsdataverse/sportsdataverse-data/releases):
-  - [`nba_stats_pbp`](https://github.com/sportsdataverse/sportsdataverse-data/releases/tag/nba_stats_pbp): `nba_play_by_play_2027.parquet`
-  - [`nba_stats_game_lineups`](https://github.com/sportsdataverse/sportsdataverse-data/releases/tag/nba_stats_game_lineups): `nba_lineups_2027.parquet`
-  - [`nba_stats_possessions`](https://github.com/sportsdataverse/sportsdataverse-data/releases/tag/nba_stats_possessions): `nba_possessions_2027.parquet`
-- **NBA Live CDN JSON** (no `stats.nba.com` blocks):
-  - Scoreboard: `https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json`
-  - Play-by-Play: `https://cdn.nba.com/static/json/liveData/playbyplay/playbyplay_{gameId}.json`
-  - Boxscore: `https://cdn.nba.com/static/json/liveData/boxscore/boxscore_{gameId}.json`
+![ClutchCourt 4th-Quarter Collapse Film Room](docs/media/film-room.png)
 
-## Development
-Requires Node 24 (`.nvmrc`; `>=22.12.0` works) and pnpm.
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Nightly["Nightly batch path"]
+    SDV["SportsDataverse hoopR-nba-stats-data (Parquet)"]
+    BAKE["GitHub Actions Nightly Bake (DuckDB SQL + LangGraph 3-node verify/repair)"]
+    GATE["Release Gate (Zod v4 + dist/regression checks)"]
+    STATIC["Cloudflare Workers Static Assets (revision-pinned JSON + lazy-split React 19 SPA)"]
+    SDV --> BAKE --> GATE --> STATIC
+  end
+
+  subgraph Live["Same-night live path (zero stats.nba.com calls, zero runtime DB)"]
+    CDN["NBA Live CDN (cdn.nba.com)"]
+    PROXY["Cloudflare Worker /api/live/* (Referer header + edge cache)"]
+    LIVEUI["Pure-TS provisional engine in /live"]
+    CDN --> PROXY --> LIVEUI
+  end
+```
+
+## Engineering decisions and trade-offs
+
+| Problem | Choice | Why |
+| --- | --- | --- |
+| LLM math hallucinations | Compute every stat in DuckDB SQL and TypeScript, then run a 3-node LangGraph verify/repair loop (swappable Anthropic/OpenAI plus deterministic fallback) that selects structured finding IDs and verified `actionNumber` citations while server-owned templates fill in the numbers. | The model cannot invent boxscore numbers or miscalculate splits, and every bullet links directly to a real play on the court and margin timeline. |
+| `stats.nba.com` cloud IP blocks and DB costs | Run a nightly GitHub Actions bake over SportsDataverse Parquet that writes immutable, revision-pinned static JSON (`manifest.json` with 1-prior-revision rollback retention) to Cloudflare Workers Static Assets. | Avoids `stats.nba.com` datacenter blocks, keeps runtime DB cost at $0, and prevents deploy-skew reads during rollouts. |
+| Small-sample shot-chart noise | Bin shots into 1.5 ft pointy-top hexbins and apply Empirical Bayes shrinkage (`k = 15` pseudo-attempts) toward shot-mix-weighted league zone priors. | Stops 1-for-1 bins from dominating ΔPPS or ΔeFG% colors while preserving high-volume shooting patterns. |
+| Same-night visibility without bad lineup math | Proxy `cdn.nba.com` through a small edge-cached Cloudflare Worker at `/api/live/*` and run a pure-TS shot-zone classifier (100% parity-tested against DuckDB SQL) for provisional margin, Q4/clutch splits, and closing-5 boxscores. | Gives same-night coverage without guessing stint on/off or official possessions, which wait for the overnight `hoopR` bake. |
+| Fast, deterministic CI and small initial bundle | Run 361 Vitest unit tests and 23 Playwright E2E tests (including 390×844 mobile overflow checks) 100% offline against committed fixtures, and lazy-split `/game/$gameId`, `/shots`, and `/live`. | Keeps CI repeatable without external network flakiness or API keys, and holds the initial JS bundle around 424 kB. |
+
+## Feature gallery
+
+| Collapse Explorer | 4th-Quarter Collapse Film Room |
+| --- | --- |
+| ![Collapse Explorer](docs/media/collapse-explorer.png) | ![4th-Quarter Collapse Film Room](docs/media/film-room.png) |
+| **Season Hexbin Shot Explorer** | **Live Tonight Provisional Inspector** |
+| ![Season Hexbin Shot Explorer](docs/media/hexbin-explorer.png) | ![Live Tonight Provisional Inspector](docs/media/live-tonight.png) |
+
+## Stack
+
+- TypeScript (strict) and Zod v4 schemas shared between the bake pipeline and the web app
+- DuckDB (`@duckdb/node-api`) for nightly Parquet aggregation
+- LangGraph 1.7 for the 3-node verify/repair diagnostic loop (Anthropic, OpenAI, or deterministic fallback)
+- React 19, Vite 8, TanStack Router, and Tailwind CSS v4
+- Cloudflare Workers Static Assets and the `/api/live/*` proxy Worker
+- Vitest and Playwright
+
+## Local development
+
+Requires Node 24 (see `.nvmrc`) and pnpm.
 
 ```sh
 pnpm install
-pnpm typecheck && pnpm test   # offline, no API keys needed
-pnpm build                    # static SPA -> dist/
+pnpm typecheck && pnpm test
+pnpm build && pnpm test:e2e
+pnpm dev
+pnpm showcase:capture
 ```
 
-Copy `.env.example` to `.env` for the live bake and Cloudflare deploy.
+Copy `.env.example` to `.env` if you want to run the live nightly bake or deploy to Cloudflare. Offline tests and local fixture development need no API keys.
 
-## Attribution
-Data: SportsDataverse hoopR-nba-stats-data, CC BY 4.0 ([license](https://creativecommons.org/licenses/by/4.0/)).
+## Data sources and attribution
+
+- SportsDataverse `hoopR-nba-stats-data` Parquet releases on [`sportsdataverse/sportsdataverse-data`](https://github.com/sportsdataverse/sportsdataverse-data/releases) (`nba_stats_pbp`, `nba_stats_game_lineups`, `nba_stats_possessions`), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- NBA Live CDN (`cdn.nba.com`) for same-night provisional live feeds. ClutchCourt never calls `stats.nba.com`.
 
 ## Disclaimer
+
 Non-commercial personal/portfolio sports analytics project. Not affiliated with the NBA.
