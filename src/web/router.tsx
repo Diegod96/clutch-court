@@ -23,6 +23,7 @@ import { CollapseExplorerPage } from "./routes/index.js";
 
 export const REPO_URL = "https://github.com/Diegod96/clutch-court";
 const DATA_URL = "https://github.com/sportsdataverse/sportsdataverse-data";
+const LIVE_CDN_URL = "https://cdn.nba.com/";
 const LICENSE_URL = "https://creativecommons.org/licenses/by/4.0/";
 
 export const RevisionClientContext = createContext<RevisionClient>(defaultRevisionClient);
@@ -60,6 +61,7 @@ function PrimaryNav() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const onShots = pathname === "/shots" || pathname.startsWith("/shots/");
   const onFilmRoom = pathname === "/" || pathname.startsWith("/game/");
+  const onLive = pathname === "/live";
   return (
     <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
       <Link
@@ -78,6 +80,10 @@ function PrimaryNav() {
       >
         <span className="sm:hidden">Season Shots</span>
         <span className="hidden sm:inline">Season Shot Explorer</span>
+      </Link>
+      <Link to="/live" data-testid="nav-live-tonight" aria-current={onLive ? "page" : undefined} className={navLink(onLive)}>
+        <span className="sm:hidden">Live</span>
+        <span className="hidden sm:inline">Live Tonight</span>
       </Link>
     </nav>
   );
@@ -146,7 +152,11 @@ function RootLayout() {
         >
           CC BY 4.0
         </a>{" "}
-        · 0 stats.nba.com calls ·{" "}
+        · Same-night live games:{" "}
+        <a href={LIVE_CDN_URL} target="_blank" rel="noopener noreferrer" data-testid="footer-live-cdn-link" className={footerLink}>
+          NBA Live CDN
+        </a>{" "}
+        (provisional) · 0 stats.nba.com calls ·{" "}
         <a
           href={REPO_URL}
           target="_blank"
@@ -172,6 +182,31 @@ function NotFound() {
       </Link>
     </div>
   );
+}
+
+/** `/live` search: every field optional so plain `/live` links work; malformed values drop to `undefined`. */
+export interface LiveSearch {
+  game?: string;
+  team?: "home" | "away";
+  split?: "all" | "q4" | "clutch";
+  slate?: "today" | "recent";
+}
+
+const pick = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined =>
+  typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : undefined;
+
+export function parseLiveSearch(raw: Readonly<Record<string, unknown>> | LiveSearch): LiveSearch {
+  const r = raw as Readonly<Record<string, unknown>>;
+  const out: LiveSearch = {};
+  const game = typeof r.game === "string" && /^\d{10}$/.test(r.game) ? r.game : undefined;
+  const team = pick(r.team, ["home", "away"] as const);
+  const split = pick(r.split, ["all", "q4", "clutch"] as const);
+  const slate = pick(r.slate, ["today", "recent"] as const);
+  if (game) out.game = game;
+  if (team) out.team = team;
+  if (split) out.split = split;
+  if (slate) out.slate = slate;
+  return out;
 }
 
 export function createAppRouter(client: RevisionClient = defaultRevisionClient, history?: RouterHistory) {
@@ -205,8 +240,15 @@ export function createAppRouter(client: RevisionClient = defaultRevisionClient, 
     component: lazyRouteComponent(() => import("./routes/shots.js"), "ShotExplorerPage"),
   });
 
+  const liveRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/live",
+    validateSearch: (raw: LiveSearch & SearchSchemaInput) => parseLiveSearch(raw),
+    component: lazyRouteComponent(() => import("./routes/live.js"), "LiveTonightPage"),
+  });
+
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, gameRoute, shotsRoute]),
+    routeTree: rootRoute.addChildren([indexRoute, gameRoute, shotsRoute, liveRoute]),
     parseSearch: parseRawSearch,
     stringifySearch: stringifyRawSearch,
     ...(history ? { history } : {}),

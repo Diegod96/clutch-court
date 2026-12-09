@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { test as base, expect, type Page } from "@playwright/test";
+import { normalizeScoreboard } from "../../src/shared/live.js";
 
 /**
  * 390×844 mobile layout gate: every top-level view renders without page/console errors and without
@@ -27,7 +29,27 @@ const VIEWS = [
   { path: "/", ready: (p: Page) => p.getByTestId(`game-row-${DEN_NOP}`) },
   { path: `/game/${DEN_NOP}`, ready: (p: Page) => p.getByTestId("film-room") },
   { path: "/shots", ready: (p: Page) => p.getByTestId("shot-explorer") },
+  { path: `/live?game=${DEN_NOP}`, ready: (p: Page) => p.getByTestId("live-inspector") },
 ] as const;
+
+const readFixture = (rel: string): unknown => JSON.parse(readFileSync(new URL(`../../fixtures/live/${rel}`, import.meta.url), "utf8"));
+
+/** `/live` reads only route-mocked `/api/live/*` built from committed fixtures (no cdn.nba.com calls). */
+async function mockLiveApi(page: Page): Promise<void> {
+  const scoreboard = normalizeScoreboard(readFixture("scoreboard.json"), "2026-12-09T00:00:00.000Z");
+  const game = {
+    playbyplay: readFixture(`pbp-${DEN_NOP}.json`),
+    boxscore: readFixture(`boxscore-${DEN_NOP}.json`),
+    fetchedAt: "2026-12-09T00:00:00.000Z",
+  };
+  await page.route("**/api/live/**", (route) => {
+    const { pathname } = new URL(route.request().url());
+    const body = pathname === "/api/live/scoreboard" ? scoreboard : pathname === `/api/live/game/${DEN_NOP}` ? game : null;
+    return body
+      ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) })
+      : route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "game_not_started" }) });
+  });
+}
 
 async function expectNoHorizontalOverflow(page: Page): Promise<void> {
   const { scrollWidth, innerWidth } = await page.evaluate(() => {
@@ -38,6 +60,10 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 }
 
 test.describe("Mobile layout · 390×844", () => {
+  test.beforeEach(async ({ page }) => {
+    await mockLiveApi(page);
+  });
+
   for (const view of VIEWS) {
     test(`${view.path} renders cleanly with no horizontal overflow`, async ({ page }) => {
       await page.goto(view.path);
@@ -50,6 +76,9 @@ test.describe("Mobile layout · 390×844", () => {
       await expect(nav.getByTestId("nav-shot-explorer")).toBeVisible();
       await expect(nav.getByTestId("nav-shot-explorer").getByText("Season Shots", { exact: true })).toBeVisible();
       await expect(nav.getByTestId("nav-shot-explorer").getByText("Season Shot Explorer", { exact: true })).toBeHidden();
+      await expect(nav.getByTestId("nav-live-tonight")).toBeVisible();
+      await expect(nav.getByTestId("nav-live-tonight").getByText("Live", { exact: true })).toBeVisible();
+      await expect(nav.getByTestId("nav-live-tonight").getByText("Live Tonight", { exact: true })).toBeHidden();
       await expect(page.getByTestId("active-revision-badge")).toBeHidden();
 
       const github = page.getByTestId("header-github-link");
