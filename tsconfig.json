@@ -1,4 +1,4 @@
 {
   "files": [],
-  "references": [{ "path": "./tsconfig.bake.json" }, { "path": "./tsconfig.web.json" }]
+  "references": [{ "path": "./tsconfig.bake.json" }, { "path": "./tsconfig.web.json" }, { "path": "./tsconfig.worker.json" }]
 }

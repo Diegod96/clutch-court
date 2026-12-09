@@ -8,7 +8,7 @@ export default defineConfig({
         test: {
           name: "node",
           environment: "node",
-          include: ["tests/{shared,bake}/**/*.test.ts"],
+          include: ["tests/{shared,bake,worker}/**/*.test.ts"],
           env: {
             LANGSMITH_TRACING: "false",
             LANGSMITH_TRACING_V2: "false",
