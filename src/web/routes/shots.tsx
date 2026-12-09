@@ -691,41 +691,43 @@ function ZoneBreakdown({ view, baselines }: { view: SeasonShotSplitData; baselin
   return (
     <section className="card p-3" data-testid="zone-breakdown">
       <h3 className="mb-1.5 text-sm font-semibold text-zinc-100">5-Zone Breakdown</h3>
-      <table className="w-full text-xs tabular-nums">
-        <thead className="text-[10px] uppercase tracking-wide text-zinc-500">
-          <tr>
-            <th className="px-1.5 py-1 text-left font-medium">Zone</th>
-            <th className={th}>FGA</th>
-            <th className={th}>Share</th>
-            <th className={th}>FG%</th>
-            <th className={th}>vs Lg</th>
-            <th className={th}>PPS / Lg</th>
-          </tr>
-        </thead>
-        <tbody>
-          {HALF_COURT_ZONES.map((zone) => {
-            const row = view.zones.find((z) => z.zone === zone);
-            const prior = baselines.leagueZonePriors[zone];
-            const deltaPp = row?.fgPct == null ? null : (row.fgPct - prior) * 100;
-            const tone =
-              deltaPp === null || Math.abs(deltaPp) < 0.05 ? "text-zinc-300" : deltaPp > 0 ? "text-orange-300" : "text-sky-300";
-            return (
-              <tr key={zone} data-testid={`zone-row-${zone}`} className="border-t border-zinc-800/70">
-                <td className="px-1.5 py-1 text-zinc-200">{ZONE_LABELS[zone].name}</td>
-                <td className="px-1.5 py-1 text-right font-mono text-zinc-100" data-testid={`zone-fga-${zone}`}>
-                  {row?.fga ?? 0}
-                </td>
-                <td className="px-1.5 py-1 text-right font-mono text-zinc-300">{formatPct(row?.share ?? null)}</td>
-                <td className="px-1.5 py-1 text-right font-mono text-zinc-300">{formatPct(row?.fgPct ?? null)}</td>
-                <td className={`px-1.5 py-1 text-right font-mono ${tone}`}>{signed(deltaPp, 1)}</td>
-                <td className="px-1.5 py-1 text-right font-mono text-zinc-300">
-                  {`${fixed(row?.pps ?? null, 2)} / ${fixed(leagueZones.get(zone)?.pps ?? null, 2)}`}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <div className="scrollbar-thin overflow-x-auto" data-testid="zone-breakdown-scroll">
+        <table className="w-full min-w-[460px] text-xs tabular-nums">
+          <thead className="text-[10px] uppercase tracking-wide text-zinc-500">
+            <tr>
+              <th className="px-1.5 py-1 text-left font-medium">Zone</th>
+              <th className={th}>FGA</th>
+              <th className={th}>Share</th>
+              <th className={th}>FG%</th>
+              <th className={th}>vs Lg</th>
+              <th className={th}>PPS / Lg</th>
+            </tr>
+          </thead>
+          <tbody>
+            {HALF_COURT_ZONES.map((zone) => {
+              const row = view.zones.find((z) => z.zone === zone);
+              const prior = baselines.leagueZonePriors[zone];
+              const deltaPp = row?.fgPct == null ? null : (row.fgPct - prior) * 100;
+              const tone =
+                deltaPp === null || Math.abs(deltaPp) < 0.05 ? "text-zinc-300" : deltaPp > 0 ? "text-orange-300" : "text-sky-300";
+              return (
+                <tr key={zone} data-testid={`zone-row-${zone}`} className="border-t border-zinc-800/70">
+                  <td className="px-1.5 py-1 text-zinc-200">{ZONE_LABELS[zone].name}</td>
+                  <td className="px-1.5 py-1 text-right font-mono text-zinc-100" data-testid={`zone-fga-${zone}`}>
+                    {row?.fga ?? 0}
+                  </td>
+                  <td className="px-1.5 py-1 text-right font-mono text-zinc-300">{formatPct(row?.share ?? null)}</td>
+                  <td className="px-1.5 py-1 text-right font-mono text-zinc-300">{formatPct(row?.fgPct ?? null)}</td>
+                  <td className={`px-1.5 py-1 text-right font-mono ${tone}`}>{signed(deltaPp, 1)}</td>
+                  <td className="px-1.5 py-1 text-right font-mono text-zinc-300">
+                    {`${fixed(row?.pps ?? null, 2)} / ${fixed(leagueZones.get(zone)?.pps ?? null, 2)}`}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

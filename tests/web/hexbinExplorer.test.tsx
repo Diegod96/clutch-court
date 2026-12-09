@@ -191,6 +191,17 @@ describe("ShotExplorerPage (committed fixtures)", () => {
     expect(byTestId(el, "scope-league")?.getAttribute("aria-pressed")).toBe("true");
     expect(byTestId(el, "nav-shot-explorer")?.getAttribute("aria-current")).toBe("page");
     expect(el.textContent).toContain("CC BY 4.0");
+    expect(byTestId(el, "nav-film-room")?.textContent).toBe("Collapse Explorer");
+    const github = byTestId(el, "header-github-link");
+    expect(github?.getAttribute("href")).toBe("https://github.com/Diegod96/clutch-court");
+    expect(github?.getAttribute("target")).toBe("_blank");
+    expect(github?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(github?.getAttribute("aria-label")).toMatch(/GitHub/);
+    const footer = el.querySelector("footer");
+    expect(footer?.textContent).toContain("SportsDataverse hoopR-nba-stats-data, CC BY 4.0");
+    expect(byTestId(el, "footer-data-link")?.getAttribute("href")).toBe("https://github.com/sportsdataverse/sportsdataverse-data");
+    expect(byTestId(el, "footer-license-link")?.getAttribute("href")).toBe("https://creativecommons.org/licenses/by/4.0/");
+    expect(byTestId(el, "footer-github-link")?.getAttribute("href")).toBe("https://github.com/Diegod96/clutch-court");
     await expectView(el, baselines.league.all);
     expect(byTestId(el, "kpi-total-fga")?.textContent).toBe("715");
     expect(byTestId(el, "team-collapse-links")).toBeNull();
