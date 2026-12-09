@@ -1,0 +1,125 @@
+{
+ "meta": {
+  "version": 1,
+  "note": "Synthetic todaysScoreboard_00.json shape for offline tests: 1 live Q4 collapse-watch game, final 0022600110 (real scores), 1 scheduled game",
+  "code": 200
+ },
+ "scoreboard": {
+  "gameDate": "2026-10-24",
+  "leagueId": "00",
+  "leagueName": "National Basketball Association",
+  "games": [
+   {
+    "gameId": "0022600111",
+    "gameCode": "20261024/MINLAC",
+    "gameStatus": 2,
+    "gameStatusText": "Q4 3:12",
+    "period": 4,
+    "gameClock": "PT03M12.00S",
+    "gameTimeUTC": "2026-10-25T02:30:00Z",
+    "gameEt": "2026-10-24T22:30:00Z",
+    "regulationPeriods": 4,
+    "homeTeam": {
+     "teamId": 1610612746,
+     "teamName": "Clippers",
+     "teamCity": "LA",
+     "teamTricode": "LAC",
+     "wins": 2,
+     "losses": 1,
+     "score": 101,
+     "seed": null,
+     "inBonus": "1",
+     "timeoutsRemaining": 2,
+     "periods": []
+    },
+    "awayTeam": {
+     "teamId": 1610612750,
+     "teamName": "Timberwolves",
+     "teamCity": "Minnesota",
+     "teamTricode": "MIN",
+     "wins": 1,
+     "losses": 2,
+     "score": 98,
+     "seed": null,
+     "inBonus": "0",
+     "timeoutsRemaining": 3,
+     "periods": []
+    }
+   },
+   {
+    "gameId": "0022600110",
+    "gameCode": "20261024/NOPDEN",
+    "gameStatus": 3,
+    "gameStatusText": "Final/OT",
+    "period": 5,
+    "gameClock": "",
+    "gameTimeUTC": "2026-10-25T01:00:00Z",
+    "gameEt": "2026-10-24T21:00:00-04:00",
+    "regulationPeriods": 4,
+    "homeTeam": {
+     "teamId": 1610612743,
+     "teamName": "Nuggets",
+     "teamCity": "Denver",
+     "teamTricode": "DEN",
+     "wins": 3,
+     "losses": 0,
+     "score": 141,
+     "seed": null,
+     "inBonus": null,
+     "timeoutsRemaining": 0,
+     "periods": []
+    },
+    "awayTeam": {
+     "teamId": 1610612740,
+     "teamName": "Pelicans",
+     "teamCity": "New Orleans",
+     "teamTricode": "NOP",
+     "wins": 0,
+     "losses": 3,
+     "score": 135,
+     "seed": null,
+     "inBonus": null,
+     "timeoutsRemaining": 0,
+     "periods": []
+    }
+   },
+   {
+    "gameId": "0022600120",
+    "gameCode": "20261024/LALATL",
+    "gameStatus": 1,
+    "gameStatusText": "10:00 pm ET",
+    "period": 0,
+    "gameClock": "",
+    "gameTimeUTC": "2026-10-25T02:00:00Z",
+    "gameEt": "2026-10-24T22:00:00Z",
+    "regulationPeriods": 4,
+    "homeTeam": {
+     "teamId": 1610612737,
+     "teamName": "Hawks",
+     "teamCity": "Atlanta",
+     "teamTricode": "ATL",
+     "wins": 1,
+     "losses": 1,
+     "score": 0,
+     "seed": null,
+     "inBonus": null,
+     "timeoutsRemaining": 7,
+     "periods": []
+    },
+    "awayTeam": {
+     "teamId": 1610612747,
+     "teamName": "Lakers",
+     "teamCity": "Los Angeles",
+     "teamTricode": "LAL",
+     "wins": 2,
+     "losses": 0,
+     "score": 0,
+     "seed": null,
+     "inBonus": null,
+     "timeoutsRemaining": 7,
+     "periods": []
+    }
+   }
+  ]
+ }
+}
