@@ -18,7 +18,8 @@
     "bake": "tsx src/bake/cli.ts",
     "fixtures:extract": "node --experimental-strip-types scripts/extract-fixtures.ts",
     "fixtures:generate": "node --experimental-strip-types scripts/generate-synthetic-fixtures.ts",
-    "fixtures:web": "tsx scripts/build-web-fixtures.ts"
+    "fixtures:web": "tsx scripts/build-web-fixtures.ts",
+    "showcase:capture": "tsx scripts/capture-showcase.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

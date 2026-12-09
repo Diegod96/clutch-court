@@ -2,6 +2,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Link,
   Outlet,
   type SearchSchemaInput,
@@ -18,9 +19,12 @@ import {
   stringifyRawSearch,
 } from "../shared/schemas.js";
 import { defaultRevisionClient, type RevisionClient } from "./data/revisionClient.js";
-import { FilmRoomPage } from "./routes/game.$gameId.js";
 import { CollapseExplorerPage } from "./routes/index.js";
-import { ShotExplorerPage } from "./routes/shots.js";
+
+export const REPO_URL = "https://github.com/Diegod96/clutch-court";
+const DATA_URL = "https://github.com/sportsdataverse/sportsdataverse-data";
+const LIVE_CDN_URL = "https://cdn.nba.com/";
+const LICENSE_URL = "https://creativecommons.org/licenses/by/4.0/";
 
 export const RevisionClientContext = createContext<RevisionClient>(defaultRevisionClient);
 
@@ -40,7 +44,7 @@ function ActiveRevisionBadge() {
   return (
     <span
       data-testid="active-revision-badge"
-      className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[11px] text-zinc-300"
+      className="hidden shrink-0 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[11px] text-zinc-300 sm:inline-flex"
       title="Active data revision"
     >
       {revision ? `rev ${revision}` : "rev —"}
@@ -49,7 +53,7 @@ function ActiveRevisionBadge() {
 }
 
 const navLink = (active: boolean) =>
-  `rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
+  `whitespace-nowrap rounded-md px-2 py-1 text-xs sm:px-2.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
     active ? "bg-amber-400/15 text-amber-200 ring-1 ring-amber-400/50" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
   }`;
 
@@ -57,15 +61,16 @@ function PrimaryNav() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const onShots = pathname === "/shots" || pathname.startsWith("/shots/");
   const onFilmRoom = pathname === "/" || pathname.startsWith("/game/");
+  const onLive = pathname === "/live";
   return (
-    <nav aria-label="Primary" className="flex items-center gap-1">
+    <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
       <Link
         to="/"
         data-testid="nav-film-room"
         aria-current={onFilmRoom ? "page" : undefined}
         className={navLink(onFilmRoom)}
       >
-        Collapse Film Room
+        Collapse Explorer
       </Link>
       <Link
         to="/shots"
@@ -73,9 +78,33 @@ function PrimaryNav() {
         aria-current={onShots ? "page" : undefined}
         className={navLink(onShots)}
       >
-        Season Shot Explorer
+        <span className="sm:hidden">Season Shots</span>
+        <span className="hidden sm:inline">Season Shot Explorer</span>
+      </Link>
+      <Link to="/live" data-testid="nav-live-tonight" aria-current={onLive ? "page" : undefined} className={navLink(onLive)}>
+        <span className="sm:hidden">Live</span>
+        <span className="hidden sm:inline">Live Tonight</span>
       </Link>
     </nav>
+  );
+}
+
+const footerLink = "underline decoration-zinc-700 underline-offset-2 hover:text-zinc-300 hover:decoration-zinc-400";
+
+/** Shown while a lazy route chunk loads (after `defaultPendingMs`, so cached transitions don't flicker). */
+function RoutePending() {
+  return (
+    <div data-testid="route-pending" role="status" aria-label="Loading view" className="flex animate-pulse flex-col gap-4">
+      <div className="h-7 w-56 max-w-full rounded-md bg-zinc-800/80" />
+      <div className="h-4 w-80 max-w-full rounded bg-zinc-800/60" />
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="card h-20" />
+        ))}
+      </div>
+      <div className="card h-64" />
+      <span className="sr-only">Loading view…</span>
+    </div>
   );
 }
 
@@ -83,21 +112,61 @@ function RootLayout() {
   return (
     <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100">
       <header className="sticky top-0 z-20 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-            <Link to="/" className="text-lg font-semibold tracking-tight text-zinc-50 hover:text-amber-300">
+        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-2 px-4 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-4">
+            <Link to="/" className="text-base font-semibold tracking-tight text-zinc-50 hover:text-amber-300 sm:text-lg">
               ClutchCourt
             </Link>
             <PrimaryNav />
           </div>
-          <ActiveRevisionBadge />
+          <div className="flex shrink-0 items-center gap-2">
+            <ActiveRevisionBadge />
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="header-github-link"
+              aria-label="ClutchCourt source code on GitHub (opens in a new tab)"
+              className="whitespace-nowrap rounded-md border border-zinc-800 px-2 py-1 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-600 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+            >
+              GitHub ↗
+            </a>
+          </div>
         </div>
       </header>
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6">
         <Outlet />
       </main>
-      <footer className="border-t border-zinc-800/80 px-4 py-4 text-center text-xs text-zinc-500 sm:px-6">
-        Data: SportsDataverse hoopR-nba-stats-data, CC BY 4.0 · 0 stats.nba.com calls
+      <footer className="border-t border-zinc-800/80 px-4 py-4 text-center text-xs leading-relaxed text-zinc-500 sm:px-6">
+        Data:{" "}
+        <a href={DATA_URL} target="_blank" rel="noopener noreferrer" data-testid="footer-data-link" className={footerLink}>
+          SportsDataverse hoopR-nba-stats-data
+        </a>
+        ,{" "}
+        <a
+          href={LICENSE_URL}
+          target="_blank"
+          rel="license noopener noreferrer"
+          data-testid="footer-license-link"
+          className={footerLink}
+        >
+          CC BY 4.0
+        </a>{" "}
+        · Same-night live games:{" "}
+        <a href={LIVE_CDN_URL} target="_blank" rel="noopener noreferrer" data-testid="footer-live-cdn-link" className={footerLink}>
+          NBA Live CDN
+        </a>{" "}
+        (provisional) · 0 stats.nba.com calls ·{" "}
+        <a
+          href={REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="footer-github-link"
+          aria-label="ClutchCourt source code on GitHub (opens in a new tab)"
+          className={footerLink}
+        >
+          GitHub ↗
+        </a>
       </footer>
     </div>
   );
@@ -113,6 +182,31 @@ function NotFound() {
       </Link>
     </div>
   );
+}
+
+/** `/live` search: every field optional so plain `/live` links work; malformed values drop to `undefined`. */
+export interface LiveSearch {
+  game?: string;
+  team?: "home" | "away";
+  split?: "all" | "q4" | "clutch";
+  slate?: "today" | "recent";
+}
+
+const pick = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined =>
+  typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : undefined;
+
+export function parseLiveSearch(raw: Readonly<Record<string, unknown>> | LiveSearch): LiveSearch {
+  const r = raw as Readonly<Record<string, unknown>>;
+  const out: LiveSearch = {};
+  const game = typeof r.game === "string" && /^\d{10}$/.test(r.game) ? r.game : undefined;
+  const team = pick(r.team, ["home", "away"] as const);
+  const split = pick(r.split, ["all", "q4", "clutch"] as const);
+  const slate = pick(r.slate, ["today", "recent"] as const);
+  if (game) out.game = game;
+  if (team) out.team = team;
+  if (split) out.split = split;
+  if (slate) out.slate = slate;
+  return out;
 }
 
 export function createAppRouter(client: RevisionClient = defaultRevisionClient, history?: RouterHistory) {
@@ -135,7 +229,7 @@ export function createAppRouter(client: RevisionClient = defaultRevisionClient, 
     path: "/game/$gameId",
     // Input typed as Partial so links to a game need no search params; the schema degrades bad values.
     validateSearch: (search: Partial<FilmRoomSearch> & SearchSchemaInput) => FilmRoomSearchSchema.parse(search),
-    component: FilmRoomPage,
+    component: lazyRouteComponent(() => import("./routes/game.$gameId.js"), "FilmRoomPage"),
   });
 
   const shotsRoute = createRoute({
@@ -143,15 +237,24 @@ export function createAppRouter(client: RevisionClient = defaultRevisionClient, 
     path: "/shots",
     // Input typed as Partial so plain `/shots` links need no search params; malformed values degrade to defaults.
     validateSearch: (raw: Partial<ShotExplorerSearch> & SearchSchemaInput) => parseShotExplorerSearch(raw),
-    component: ShotExplorerPage,
+    component: lazyRouteComponent(() => import("./routes/shots.js"), "ShotExplorerPage"),
+  });
+
+  const liveRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/live",
+    validateSearch: (raw: LiveSearch & SearchSchemaInput) => parseLiveSearch(raw),
+    component: lazyRouteComponent(() => import("./routes/live.js"), "LiveTonightPage"),
   });
 
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, gameRoute, shotsRoute]),
+    routeTree: rootRoute.addChildren([indexRoute, gameRoute, shotsRoute, liveRoute]),
     parseSearch: parseRawSearch,
     stringifySearch: stringifyRawSearch,
     ...(history ? { history } : {}),
     defaultNotFoundComponent: NotFound,
+    defaultPendingComponent: RoutePending,
+    defaultPendingMs: 120,
   });
 }
 

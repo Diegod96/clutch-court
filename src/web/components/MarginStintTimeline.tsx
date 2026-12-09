@@ -332,10 +332,10 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
     const svg = svgRef.current;
     if (!svg || e.button !== 0) return;
     e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    e.currentTarget.focus({ preventScroll: true });
     const rect = svg.getBoundingClientRect();
     dragRef.current = { handle, left: rect.left, width: rect.width };
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    e.currentTarget.focus();
   };
 
   const onHandlePointerMove = (e: ReactPointerEvent<SVGGElement>) => {
@@ -495,222 +495,229 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   return (
     <section className="rounded-lg border border-zinc-800 bg-zinc-900 p-3">
       {header}
-      <svg
-        ref={svgRef}
-        viewBox={`0 0 ${W} ${H}`}
-        role="group"
-        aria-label={`${model.focusTricode} score margin and lineup stints, fourth quarter and overtime`}
-        className="block h-auto w-full select-none"
-      >
-        <defs>
-          <pattern id="cc-stint-hatch" width={6} height={6} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <rect width={6} height={6} className="fill-zinc-900" />
-            <line x1={0} y1={0} x2={0} y2={6} className="stroke-rose-400/70" strokeWidth={2} />
-          </pattern>
-          <clipPath id={clipAbove}>
-            <rect x={0} y={0} width={W} height={y(0)} />
-          </clipPath>
-          <clipPath id={clipBelow}>
-            <rect x={0} y={y(0)} width={W} height={H} />
-          </clipPath>
-        </defs>
+      <div data-testid="timeline-scroll" className="scrollbar-thin overflow-x-auto">
+        <div className="min-w-[680px] sm:min-w-0">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${W} ${H}`}
+          role="group"
+          aria-label={`${model.focusTricode} score margin and lineup stints, fourth quarter and overtime`}
+          className="block h-auto w-full select-none"
+        >
+          <defs>
+            <pattern id="cc-stint-hatch" width={6} height={6} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width={6} height={6} className="fill-zinc-900" />
+              <line x1={0} y1={0} x2={0} y2={6} className="stroke-rose-400/70" strokeWidth={2} />
+            </pattern>
+            <clipPath id={clipAbove}>
+              <rect x={0} y={0} width={W} height={y(0)} />
+            </clipPath>
+            <clipPath id={clipBelow}>
+              <rect x={0} y={y(0)} width={W} height={H} />
+            </clipPath>
+          </defs>
 
-        {collapseBand}
+          {collapseBand}
 
-        {/* Grid */}
-        <g pointerEvents="none">
-          {model.yTicks.map((m) => (
-            <g key={m}>
-              <line x1={L} x2={W - R} y1={y(m)} y2={y(m)} className={m === 0 ? "stroke-zinc-400" : "stroke-zinc-800"} strokeWidth={m === 0 ? 1.25 : 1} />
-              <text x={L - 6} y={y(m) + 3.5} textAnchor="end" className="fill-zinc-500 font-mono text-[10px]">
-                {m === 0 ? "0" : formatSigned(m, 0)}
-              </text>
-            </g>
-          ))}
-        </g>
-
-        {/* Period dividers */}
-        <g pointerEvents="none">
-          {model.periods.map((span, i) => {
-            const x = xOfT(span.t0, totalSec);
-            return (
-              <g key={span.period}>
-                {i > 0 && <line x1={x} x2={x} y1={BRACKET_Y - 4} y2={axisY} className="stroke-zinc-500" strokeWidth={1.5} />}
-                <text x={x + 4} y={BRACKET_Y + 7} className="fill-zinc-300 text-[10px] font-semibold tracking-wide">
-                  {formatPeriodLabel(span.period)}
+          {/* Grid */}
+          <g pointerEvents="none">
+            {model.yTicks.map((m) => (
+              <g key={m}>
+                <line x1={L} x2={W - R} y1={y(m)} y2={y(m)} className={m === 0 ? "stroke-zinc-400" : "stroke-zinc-800"} strokeWidth={m === 0 ? 1.25 : 1} />
+                <text x={L - 6} y={y(m) + 3.5} textAnchor="end" className="fill-zinc-500 font-mono text-[10px]">
+                  {m === 0 ? "0" : formatSigned(m, 0)}
                 </text>
               </g>
-            );
-          })}
-        </g>
-
-        {/* Clutch bracket */}
-        {clutchX0 !== null && clutchX1 !== null && (
-          <g pointerEvents="none" data-testid="clutch-bracket">
-            <path d={`M${clutchX0} ${BRACKET_Y + 6} V${BRACKET_Y} H${clutchX1} V${BRACKET_Y + 6}`} className="fill-none stroke-sky-400/70" strokeWidth={1.25} />
-            <text x={clutchX0 + 4} y={BRACKET_Y - 4} className="fill-sky-400 text-[10px]">
-              Clutch 5:00–0:00
-            </text>
+            ))}
           </g>
-        )}
 
-        {/* Margin series */}
-        <g pointerEvents="none">
-          <path d={model.areaPath} clipPath={`url(#${clipAbove})`} className="fill-sky-500/20" />
-          <path d={model.areaPath} clipPath={`url(#${clipBelow})`} className="fill-amber-500/25" />
-          <path d={model.linePath} className="fill-none stroke-zinc-100" strokeWidth={1.75} strokeLinejoin="round" />
-        </g>
-
-        {peak && (
-          <g pointerEvents="none" data-testid="peak-marker">
-            <circle cx={peak.x} cy={y(peak.m)} r={3.5} className="fill-amber-400" />
-            <text x={peak.x + 6} y={y(peak.m) - 5} className="fill-amber-400 text-[10px] font-medium">
-              {peak.label}
-            </text>
+          {/* Period dividers */}
+          <g pointerEvents="none">
+            {model.periods.map((span, i) => {
+              const x = xOfT(span.t0, totalSec);
+              return (
+                <g key={span.period}>
+                  {i > 0 && <line x1={x} x2={x} y1={BRACKET_Y - 4} y2={axisY} className="stroke-zinc-500" strokeWidth={1.5} />}
+                  <text x={x + 4} y={BRACKET_Y + 7} className="fill-zinc-300 text-[10px] font-semibold tracking-wide">
+                    {formatPeriodLabel(span.period)}
+                  </text>
+                </g>
+              );
+            })}
           </g>
-        )}
 
-        {/* Key-play markers */}
-        {markers.map(({ play, idx, kind, isCited }) => {
-          const cx = xAtIdx(idx);
-          const cy = y(margins[idx] ?? 0);
-          const isActive = play.actionNumber === activePlayActionNumber;
-          return (
-            <g
-              key={play.actionNumber}
-              data-testid={`timeline-marker-${play.actionNumber}`}
-              className="cursor-pointer"
-              onClick={() => onSelectPlay(play.actionNumber)}
-            >
-              <title>{`${playValueText(play)} · ${kind === "tov" ? "Turnover" : kind === "miss" ? "Missed FG" : "Cited play"}`}</title>
-              {isCited && <circle cx={cx} cy={cy} r={8} className="fill-none stroke-amber-400" strokeWidth={1.75} />}
-              <circle
-                cx={cx}
-                cy={cy}
-                r={isActive ? 5.5 : 4}
-                className={
-                  kind === "tov"
-                    ? "fill-rose-500 stroke-zinc-950"
-                    : kind === "miss"
-                      ? "fill-zinc-950 stroke-rose-400"
-                      : "fill-amber-400 stroke-zinc-950"
-                }
-                strokeWidth={1.5}
-              />
-              {kind === "tov" && (
-                <text x={cx} y={cy - 9} textAnchor="middle" className="fill-zinc-400 text-[8.5px] font-semibold">
-                  TOV
-                </text>
-              )}
-              <circle cx={cx} cy={cy} r={10} fill="transparent" />
+          {/* Clutch bracket */}
+          {clutchX0 !== null && clutchX1 !== null && (
+            <g pointerEvents="none" data-testid="clutch-bracket">
+              <path d={`M${clutchX0} ${BRACKET_Y + 6} V${BRACKET_Y} H${clutchX1} V${BRACKET_Y + 6}`} className="fill-none stroke-sky-400/70" strokeWidth={1.25} />
+              <text x={clutchX0 + 4} y={BRACKET_Y - 4} className="fill-sky-400 text-[10px]">
+                Clutch 5:00–0:00
+              </text>
             </g>
-          );
-        })}
-
-        {/* Stint Gantt */}
-        <g>
-          <text x={L - 6} y={GANTT_TOP + 11} textAnchor="end" className="fill-zinc-500 text-[9px] font-semibold">
-            5-MAN
-          </text>
-          {model.stintBars.length === 0 && (
-            <text x={L + 4} y={GANTT_TOP + 11} className="fill-zinc-500 text-[10px]">
-              No lineup stints baked for {model.focusTricode} in Q4/OT
-            </text>
           )}
-          {model.stintBars.map((bar) => {
-            const s = bar.stint;
-            const quarantined = !s.verified;
-            const selected = bar.key === selectedStintKey;
-            const ry = GANTT_TOP + bar.lane * LANE_STEP;
-            const fill = quarantined
-              ? ""
-              : s.stintPlusMinus > 0
-                ? "fill-sky-500/35"
-                : s.stintPlusMinus < 0
-                  ? "fill-amber-500/35"
-                  : "fill-zinc-600/40";
-            const stroke = selected
-              ? "stroke-zinc-100"
-              : quarantined
-                ? "stroke-rose-400"
-                : s.stintPlusMinus > 0
-                  ? "stroke-sky-400/70"
-                  : s.stintPlusMinus < 0
-                    ? "stroke-amber-400/70"
-                    : "stroke-zinc-500";
+
+          {/* Margin series */}
+          <g pointerEvents="none">
+            <path d={model.areaPath} clipPath={`url(#${clipAbove})`} className="fill-sky-500/20" />
+            <path d={model.areaPath} clipPath={`url(#${clipBelow})`} className="fill-amber-500/25" />
+            <path d={model.linePath} className="fill-none stroke-zinc-100" strokeWidth={1.75} strokeLinejoin="round" />
+          </g>
+
+          {peak && (
+            <g pointerEvents="none" data-testid="peak-marker">
+              <circle cx={peak.x} cy={y(peak.m)} r={3.5} className="fill-amber-400" />
+              <text x={peak.x + 6} y={y(peak.m) - 5} className="fill-amber-400 text-[10px] font-medium">
+                {peak.label}
+              </text>
+            </g>
+          )}
+
+          {/* Key-play markers */}
+          {markers.map(({ play, idx, kind, isCited }) => {
+            const cx = xAtIdx(idx);
+            const cy = y(margins[idx] ?? 0);
+            const isActive = play.actionNumber === activePlayActionNumber;
             return (
               <g
-                key={bar.key}
-                role="button"
-                tabIndex={0}
-                aria-pressed={selected}
-                aria-label={quarantined ? `Unverified lineup gap, ${s.lineupKey}` : `Stint ${s.lineupKey}, ${bar.label}`}
-                data-stint-key={bar.key}
-                data-testid={quarantined ? "quarantined-stint" : "stint-bar"}
-                data-quarantined={quarantined ? "true" : undefined}
-                className="cursor-pointer outline-none"
-                onClick={() => onSelectStint(bar.key)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelectStint(bar.key);
-                  }
-                }}
+                key={play.actionNumber}
+                data-testid={`timeline-marker-${play.actionNumber}`}
+                className="cursor-pointer"
+                onClick={() => onSelectPlay(play.actionNumber)}
               >
-                <title>{quarantined ? `⚠ Unverified lineup gap · ${s.quarantineReason ?? "lineup conflict"}` : `${s.lineupKey} · ${bar.label}`}</title>
-                <rect
-                  x={bar.x0}
-                  y={ry}
-                  width={bar.width}
-                  height={LANE_H}
-                  rx={3}
-                  fill={quarantined ? "url(#cc-stint-hatch)" : undefined}
-                  className={`${fill} ${stroke}`}
-                  strokeWidth={selected ? 2 : 1}
-                  strokeDasharray={quarantined ? "3 2" : undefined}
+                <title>{`${playValueText(play)} · ${kind === "tov" ? "Turnover" : kind === "miss" ? "Missed FG" : "Cited play"}`}</title>
+                {isCited && <circle cx={cx} cy={cy} r={8} className="fill-none stroke-amber-400" strokeWidth={1.75} />}
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={isActive ? 5.5 : 4}
+                  className={
+                    kind === "tov"
+                      ? "fill-rose-500 stroke-zinc-950"
+                      : kind === "miss"
+                        ? "fill-zinc-950 stroke-rose-400"
+                        : "fill-amber-400 stroke-zinc-950"
+                  }
+                  strokeWidth={1.5}
                 />
-                <text
-                  x={bar.x0 + 4}
-                  y={ry + 11}
-                  className={`text-[10px] font-medium ${quarantined ? "fill-rose-300" : "fill-zinc-100"}`}
-                  pointerEvents="none"
-                >
-                  {bar.label}
-                </text>
+                {kind === "tov" && (
+                  <text x={cx} y={cy - 9} textAnchor="middle" className="fill-zinc-400 text-[8.5px] font-semibold">
+                    TOV
+                  </text>
+                )}
+                <circle cx={cx} cy={cy} r={10} fill="transparent" />
               </g>
             );
           })}
-        </g>
 
-        {/* Brush */}
-        <g pointerEvents="none">
-          {bx0 > L && <rect x={L} y={brushTop} width={bx0 - L} height={axisY - brushTop} className="fill-zinc-950/55" />}
-          {bx1 < W - R && <rect x={bx1} y={brushTop} width={W - R - bx1} height={axisY - brushTop} className="fill-zinc-950/55" />}
-          <rect x={bx0} y={brushTop} width={bx1 - bx0} height={axisY - brushTop} rx={3} className="fill-sky-400/5 stroke-sky-400/50" strokeWidth={1} />
-        </g>
-
-        {/* Axis */}
-        <g pointerEvents="none">
-          <line x1={L} x2={W - R} y1={axisY} y2={axisY} className="stroke-zinc-700" />
-          {ticks.map((t, i) => (
-            <g key={`${t.x.toFixed(1)}-${i}`}>
-              <line x1={t.x} x2={t.x} y1={axisY} y2={axisY + 4} className="stroke-zinc-600" />
-              <text
-                x={t.x}
-                y={axisY + 15}
-                textAnchor={i === 0 ? "start" : i === ticks.length - 1 ? "end" : "middle"}
-                className="fill-zinc-500 font-mono text-[10px]"
-              >
-                {t.label}
+          {/* Stint Gantt */}
+          <g>
+            <text x={L - 6} y={GANTT_TOP + 11} textAnchor="end" className="fill-zinc-500 text-[9px] font-semibold">
+              5-MAN
+            </text>
+            {model.stintBars.length === 0 && (
+              <text x={L + 4} y={GANTT_TOP + 11} className="fill-zinc-500 text-[10px]">
+                No lineup stints baked for {model.focusTricode} in Q4/OT
               </text>
-            </g>
-          ))}
-        </g>
+            )}
+            {model.stintBars.map((bar) => {
+              const s = bar.stint;
+              const quarantined = !s.verified;
+              const selected = bar.key === selectedStintKey;
+              const ry = GANTT_TOP + bar.lane * LANE_STEP;
+              const fill = quarantined
+                ? ""
+                : s.stintPlusMinus > 0
+                  ? "fill-sky-500/35"
+                  : s.stintPlusMinus < 0
+                    ? "fill-amber-500/35"
+                    : "fill-zinc-600/40";
+              const stroke = selected
+                ? "stroke-zinc-100"
+                : quarantined
+                  ? "stroke-rose-400"
+                  : s.stintPlusMinus > 0
+                    ? "stroke-sky-400/70"
+                    : s.stintPlusMinus < 0
+                      ? "stroke-amber-400/70"
+                      : "stroke-zinc-500";
+              return (
+                <g
+                  key={bar.key}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={selected}
+                  aria-label={quarantined ? `Unverified lineup gap, ${s.lineupKey}` : `Stint ${s.lineupKey}, ${bar.label}`}
+                  data-stint-key={bar.key}
+                  data-testid={quarantined ? "quarantined-stint" : "stint-bar"}
+                  data-quarantined={quarantined ? "true" : undefined}
+                  className="cursor-pointer outline-none"
+                  onClick={() => onSelectStint(bar.key)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectStint(bar.key);
+                    }
+                  }}
+                >
+                  <title>{quarantined ? `⚠ Unverified lineup gap · ${s.quarantineReason ?? "lineup conflict"}` : `${s.lineupKey} · ${bar.label}`}</title>
+                  <rect
+                    x={bar.x0}
+                    y={ry}
+                    width={bar.width}
+                    height={LANE_H}
+                    rx={3}
+                    fill={quarantined ? "url(#cc-stint-hatch)" : undefined}
+                    className={`${fill} ${stroke}`}
+                    strokeWidth={selected ? 2 : 1}
+                    strokeDasharray={quarantined ? "3 2" : undefined}
+                  />
+                  <text
+                    x={bar.x0 + 4}
+                    y={ry + 11}
+                    className={`text-[10px] font-medium ${quarantined ? "fill-rose-300" : "fill-zinc-100"}`}
+                    pointerEvents="none"
+                  >
+                    {bar.label}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
 
-        {needle}
-        {renderHandle("start")}
-        {renderHandle("end")}
-      </svg>
+          {/* Brush */}
+          <g pointerEvents="none">
+            {bx0 > L && <rect x={L} y={brushTop} width={bx0 - L} height={axisY - brushTop} className="fill-zinc-950/55" />}
+            {bx1 < W - R && <rect x={bx1} y={brushTop} width={W - R - bx1} height={axisY - brushTop} className="fill-zinc-950/55" />}
+            <rect x={bx0} y={brushTop} width={bx1 - bx0} height={axisY - brushTop} rx={3} className="fill-sky-400/5 stroke-sky-400/50" strokeWidth={1} />
+          </g>
+
+          {/* Axis */}
+          <g pointerEvents="none">
+            <line x1={L} x2={W - R} y1={axisY} y2={axisY} className="stroke-zinc-700" />
+            {ticks.map((t, i) => (
+              <g key={`${t.x.toFixed(1)}-${i}`}>
+                <line x1={t.x} x2={t.x} y1={axisY} y2={axisY + 4} className="stroke-zinc-600" />
+                <text
+                  x={t.x}
+                  y={axisY + 15}
+                  textAnchor={i === 0 ? "start" : i === ticks.length - 1 ? "end" : "middle"}
+                  className="fill-zinc-500 font-mono text-[10px]"
+                >
+                  {t.label}
+                </text>
+              </g>
+            ))}
+          </g>
+
+          {needle}
+          {renderHandle("start")}
+          {renderHandle("end")}
+        </svg>
+        </div>
+      </div>
+      <p aria-hidden="true" className="mt-1 text-right text-[10px] text-zinc-500 sm:hidden">
+        Swipe timeline →
+      </p>
 
       <div data-testid="stint-detail" className="mt-1.5 min-h-5 text-[11px] text-zinc-400">
         {selectedBar ? (

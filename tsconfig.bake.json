@@ -15,9 +15,11 @@
   "include": [
     "src/shared",
     "src/bake",
+    "src/worker",
     "scripts",
     "tests/bake",
     "tests/shared",
+    "tests/worker",
     "tests/e2e",
     "playwright.config.ts",
     "vite.config.ts",
