@@ -6,9 +6,10 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BaseMessage } from "@langchain/core/messages";
-import { DEFAULT_MODELS, type StructuredDiagnosisRunner } from "../src/bake/ai/providers.js";
+import type { StructuredDiagnosisRunner } from "../src/bake/ai/providers.js";
 import { runBake } from "../src/bake/cli.js";
 import { REPO_ROOT } from "../src/bake/sources.js";
+import { SCRIPTED_DIAGNOSIS_MODELS } from "../src/shared/diagnosisProvenance.js";
 import type { FindingId, Provider, TemplateId } from "../src/shared/schemas.js";
 
 const FIXTURE_DIRS = [
@@ -44,7 +45,7 @@ interface PromptFinding {
 function scriptedRunner(provider: Provider): StructuredDiagnosisRunner {
   return {
     provider,
-    modelId: DEFAULT_MODELS[provider],
+    modelId: SCRIPTED_DIAGNOSIS_MODELS[provider],
     async invoke(messages: BaseMessage[]) {
       const { findings } = JSON.parse(String(messages[1]?.content)) as { findings: PromptFinding[] };
       const byId = new Map(findings.map((f) => [f.findingId, f]));
@@ -84,7 +85,7 @@ async function main() {
         `${e.gameId} ${e.away.tricode}@${e.home.tricode} ${e.finalScoreAway}-${e.finalScoreHome} peakQ4=${e.peakQ4Lead} collapse=${e.collapseDetected} findings=${e.findingCount}`,
       );
     }
-    console.log(`wrote public/manifest.json + public/revisions/${r.revision}/ (previous ${r.previousRevision ?? "none"}, ${r.aiCallsUsed} AI calls)`);
+    console.log(`wrote public/manifest.json + public/revisions/${r.revision}/ (previous ${r.previousRevision ?? "none"}, ${r.aiCallsUsed} scripted responses)`);
   } finally {
     await rm(cacheDir, { recursive: true, force: true });
   }

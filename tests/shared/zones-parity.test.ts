@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { classifyShotZones, type ShotZoneInput } from "../../src/bake/duckdb.js";
-import type { ShotZone } from "../../src/shared/schemas.js";
+import { ManifestSchema, type ShotZone } from "../../src/shared/schemas.js";
 import { classifyShotZone, resolveCdnShotCoords } from "../../src/shared/zones.js";
 
 const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
@@ -44,7 +44,8 @@ interface CdnAction {
 const liveActions = (readJson("fixtures/live/pbp-0022600110.json") as { game: { actions: CdnAction[] } }).game.actions;
 const liveFieldGoals = liveActions.filter((a) => a.isFieldGoal === 1);
 
-const revisionDir = "public/revisions/2026-12-02-5fdec75a/games";
+const { revision } = ManifestSchema.parse(readJson("public/manifest.json"));
+const revisionDir = `public/revisions/${revision}/games`;
 const bundleShots = readdirSync(revisionDir).flatMap(
   (f) => (readJson(join(revisionDir, f)) as { shots: { xLegacy: number | null; yLegacy: number | null; shotValue: 2 | 3 }[] }).shots,
 );
