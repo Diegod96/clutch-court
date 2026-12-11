@@ -251,6 +251,9 @@ WITH base AS (
     END AS explicit_ft_made,
     LEAD(p.norm_action_type) OVER period_order = 'Rebound'
       AND LEAD(p.seconds_remaining) OVER period_order = p.seconds_remaining AS same_clock_rebound,
+    LEAD(CASE WHEN p.norm_action_type <> 'Substitution'
+      THEN struct_pack(action_type := p.norm_action_type, seconds_remaining := p.seconds_remaining)
+    END IGNORE NULLS) OVER period_order AS next_non_substitution,
     CASE WHEN regexp_full_match(TRIM(p.score_home), '[0-9]+') THEN TRY_CAST(p.score_home AS INTEGER) END AS snapshot_home,
     CASE WHEN regexp_full_match(TRIM(p.score_away), '[0-9]+') THEN TRY_CAST(p.score_away AS INTEGER) END AS snapshot_away,
     CASE WHEN p.location = 'h' THEN t.home_team_id WHEN p.location = 'v' THEN t.away_team_id END AS scoring_team_id,
@@ -265,7 +268,9 @@ WITH base AS (
   SELECT *,
     COALESCE(explicit_ft_made, CASE
       WHEN same_clock_rebound AND TRIM(COALESCE(score_home, '')) = '' AND TRIM(COALESCE(score_away, '')) = '' THEN false
-      WHEN NOT COALESCE(same_clock_rebound, false) AND snapshot_home IS NOT NULL AND snapshot_away IS NOT NULL THEN true
+      WHEN snapshot_home IS NOT NULL AND snapshot_away IS NOT NULL
+        AND NOT COALESCE(next_non_substitution.action_type = 'Rebound'
+          AND next_non_substitution.seconds_remaining = seconds_remaining, false) THEN true
     END) AS ft_made
   FROM base
 ), event_points AS (
@@ -301,7 +306,8 @@ FROM run;
 
 -- A generic description needs both event and possession evidence. A blank scoreboard alone
 -- cannot prove a miss. A populated scoreboard must account for the point at the attempt,
--- after allowing for known events since the previous complete snapshot.
+-- after allowing for known events since the previous complete snapshot. An intervening
+-- substitution cannot establish a miss or hide a rebound that contradicts a make.
 INSERT INTO game_issues
 WITH generic_fts AS (
   SELECT * FROM folded_all WHERE explicit_ft_made IS NULL
@@ -316,16 +322,21 @@ WITH generic_fts AS (
     AND snapshot_home IS NOT NULL AND snapshot_away IS NOT NULL
   WINDOW w AS (PARTITION BY game_id ORDER BY order_index)
 ), ft_possessions AS (
+  -- Keep every covering row for the ambiguity check, including other offenses.
   SELECT r.*
   FROM raw_possessions r
   SEMI JOIN generic_fts f ON r.game_id = f.game_id AND r.period = f.period
-    AND r.offense_team_id = f.scoring_team_id AND f.order_index BETWEEN r.start_order_index AND r.end_order_index
+    AND f.order_index BETWEEN r.start_order_index AND r.end_order_index
 ), checked_possessions AS (
   SELECT f.game_id, f.action_number,
-    r.points = SUM(f.points) OVER possession AND bool_and(f.ft_made IS NOT NULL) OVER possession AS agrees
+    r.offense_team_id = f.scoring_team_id
+      -- Points in uncounted possessions would be omitted from the lineup stints.
+      AND (r.count_as_possession IS TRUE OR (r.points = 0 AND f.ft_made IS FALSE))
+      AND r.points = SUM(f.points) FILTER (WHERE r.offense_team_id = f.scoring_team_id) OVER possession
+      AND bool_and(f.ft_made IS NOT NULL) FILTER (WHERE r.offense_team_id = f.scoring_team_id) OVER possession AS agrees
   FROM ft_possessions r
   JOIN folded_all f ON r.game_id = f.game_id AND r.period = f.period
-    AND r.offense_team_id = f.scoring_team_id AND f.order_index BETWEEN r.start_order_index AND r.end_order_index
+    AND f.order_index BETWEEN r.start_order_index AND r.end_order_index
   WINDOW possession AS (PARTITION BY r.filename, r.file_row_number)
   QUALIFY f.explicit_ft_made IS NULL
 ), unresolved AS (

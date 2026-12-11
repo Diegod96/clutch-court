@@ -42,12 +42,17 @@ export const DEFAULT_FIXTURE_DIRS = [
   "fixtures/synthetic-base",
 ] as const;
 
-/** Game dates for committed fixture games (pbp carries no calendar date). */
-export const FIXTURE_GAME_DATES: Readonly<Record<string, string>> = {
+export const DEFAULT_FIXTURE_GAME_DATES: Readonly<Record<string, string>> = {
   "0022600110": "2026-10-24",
   "0022600181": "2026-11-04",
   "0022600203": "2026-11-09",
   "0022600335": "2026-12-02",
+};
+
+/** Game dates for committed fixture games (pbp carries no calendar date). */
+export const FIXTURE_GAME_DATES: Readonly<Record<string, string>> = {
+  ...DEFAULT_FIXTURE_GAME_DATES,
+  "0022600265": "2026-11-18",
 };
 
 export interface BakeSources {
