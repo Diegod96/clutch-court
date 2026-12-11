@@ -183,10 +183,10 @@ export function getCollapseScopeLabel(bundle: GameBundle): string {
 }
 
 const FALLBACK_LABELS: Record<NonNullable<PublishedDiagnosis["fallbackReason"]>, string> = {
-  PROVIDER_ERROR: "Provider error: showing the deterministic fallback",
-  PROVIDER_REFUSAL: "Provider declined: showing the deterministic fallback",
-  VALIDATION_EXHAUSTED: "Model output failed validation: showing the deterministic fallback",
-  BUDGET_DEFERRED: "AI budget deferred: showing the deterministic fallback",
+  PROVIDER_ERROR: "Provider error · Deterministic fallback",
+  PROVIDER_REFUSAL: "Provider declined · Deterministic fallback",
+  VALIDATION_EXHAUSTED: "Model output failed validation · Deterministic fallback applied",
+  BUDGET_DEFERRED: "AI budget deferred · Deterministic fallback applied",
 };
 
 export function getFallbackReasonLabel(reason: PublishedDiagnosis["fallbackReason"]): string | null {

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyProviderError,
   configureTracing,
+  createConfiguredProviderRunners,
   createProviderRunner,
   DEFAULT_MODELS,
   resolveProvider,
@@ -129,6 +130,28 @@ describe("resolveProvider", () => {
     expect(resolveProvider("GPT")).toBe("openai");
     expect(() => resolveProvider("constructor")).toThrow();
     expect(() => resolveProvider("toString")).toThrow();
+  });
+});
+
+describe("configured providers", () => {
+  it.each([
+    { env: {}, expected: [] },
+    { env: { ANTHROPIC_API_KEY: " ", OPENAI_API_KEY: "" }, expected: [] },
+    {
+      env: { ANTHROPIC_API_KEY: "mock-anthropic", CLUTCHCOURT_ANTHROPIC_MODEL: " " },
+      expected: [["anthropic", DEFAULT_MODELS.anthropic]],
+    },
+    {
+      env: { OPENAI_API_KEY: "mock-openai", CLUTCHCOURT_OPENAI_MODEL: " custom-openai " },
+      expected: [["openai", "custom-openai"]],
+    },
+    {
+      env: { ANTHROPIC_API_KEY: "mock-anthropic", OPENAI_API_KEY: "mock-openai", CLUTCHCOURT_ANTHROPIC_MODEL: "custom-anthropic" },
+      expected: [["anthropic", "custom-anthropic"], ["openai", DEFAULT_MODELS.openai]],
+    },
+  ])("constructs only the configured runners (%#)", ({ env, expected }) => {
+    const runners = createConfiguredProviderRunners({ ...env });
+    expect(runners.map(({ provider, modelId }) => [provider, modelId])).toEqual(expected);
   });
 });
 

@@ -23,6 +23,7 @@ import { HalfCourtSvg } from "../components/HalfCourtSvg.js";
 import { MarginStintTimeline } from "../components/MarginStintTimeline.js";
 import { PlayList } from "../components/PlayList.js";
 import { ShotDietSlope } from "../components/ShotDietSlope.js";
+import { getDiagnosisView } from "../data/diagnosis.js";
 import { GameNotFoundError, SkewExhaustedError } from "../data/revisionClient.js";
 import { formatSigned, type HalfCourtZone } from "../data/templates.js";
 import { useRevisionClient } from "../router.js";
@@ -234,9 +235,8 @@ function FilmRoom({
     [bundle.shots, focusTeamId],
   );
 
-  const provider: Provider = search.provider;
-  const diagnosis = bundle.diagnoses.find((d) => d.provider === provider) ?? bundle.diagnoses[0];
-  const claims: readonly PublishedClaim[] = diagnosis?.status === "diagnosed" ? diagnosis.claims : [];
+  const diagnosisView = useMemo(() => getDiagnosisView(bundle, search.provider), [bundle, search.provider]);
+  const { activeDiagnosis, claims } = diagnosisView;
   const activeClaim: PublishedClaim | undefined =
     claims.find((c) => c.findingId === search.claim) ?? claims[0];
   const effectiveClaim: FindingId | undefined = activeClaim?.findingId;
@@ -320,7 +320,7 @@ function FilmRoom({
     claim: effectiveClaim,
     play: activePlayActionNumber ?? undefined,
     range: rangeParam(activeRange),
-    provider,
+    provider: activeDiagnosis?.provider,
   });
   const deepLinkPath = `/game/${bundle.gameId}${deepLinkSearch}`;
   const deepLinkUrl = typeof window === "undefined" ? deepLinkPath : `${window.location.origin}${deepLinkPath}`;
@@ -414,7 +414,7 @@ function FilmRoom({
         <section className="card p-4">
           <DiagnosisPanel
             bundle={bundle}
-            provider={provider}
+            view={diagnosisView}
             activeClaim={effectiveClaim}
             activePlayActionNumber={activePlayActionNumber}
             brushDiffersFromScope={brushDiffersFromScope}

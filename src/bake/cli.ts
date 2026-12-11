@@ -21,7 +21,7 @@ import {
 import { BASELINE_VERSION } from "../shared/hexbin.js";
 import { type AiBudget, diagnoseGameBundle, loadDiagnosisCache, saveDiagnosisCache, seedCacheFromBundles } from "./ai/cache.js";
 import { PROMPT_VERSION } from "./ai/graph.js";
-import { configureTracing, createProviderRunner, type StructuredDiagnosisRunner } from "./ai/providers.js";
+import { configureTracing, createConfiguredProviderRunners, type StructuredDiagnosisRunner } from "./ai/providers.js";
 import { type DuckDbBakeResult, gameIndexEntry, runDuckDbBake, SCHEMA_VERSION } from "./duckdb.js";
 import { buildSeasonShotArtifacts } from "./seasonShots.js";
 import { type BakeSources, FIXTURE_GAME_DATES, fetchLiveSources, loadFixtureSources, REPO_ROOT } from "./sources.js";
@@ -31,7 +31,7 @@ export const MAX_QUARANTINE_RATE = 0.02;
 export const DEFAULT_MAX_AI_CALLS = 50;
 export const DEFAULT_AI_CACHE_PATH = ".cache/clutchcourt/diagnoses.json";
 
-/** Issue #3 plugs its diagnostician in here; without it (or with --no-ai) bundles keep `diagnoses: []`. */
+/** Optional override for the built-in provider diagnostician. */
 export type DiagnoseGameHook = (
   bundle: GameBundle,
   context: { maxAiCallsRemaining: number; noAi: boolean },
@@ -283,10 +283,8 @@ async function replaceDir(staged: string, target: string): Promise<void> {
 
 /** One runner per configured provider key, in canonical order (anthropic, openai). */
 export function defaultAiRunnersFromEnv(log: (m: string) => void = (m) => console.error(`[bake] ${m}`)): StructuredDiagnosisRunner[] {
-  const runners: StructuredDiagnosisRunner[] = [];
-  if (process.env.ANTHROPIC_API_KEY?.trim()) runners.push(createProviderRunner({ provider: "anthropic" }));
-  if (process.env.OPENAI_API_KEY?.trim()) runners.push(createProviderRunner({ provider: "openai" }));
-  if (runners.length === 0) log("no ANTHROPIC_API_KEY or OPENAI_API_KEY set; skipping AI diagnosis");
+  const runners = createConfiguredProviderRunners();
+  if (runners.length === 0) log("no AI provider keys configured; Film Room will use deterministic dossier findings");
   return runners;
 }
 

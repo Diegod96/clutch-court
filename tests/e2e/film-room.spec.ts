@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { test as base, expect, type Locator, type Page } from "@playwright/test";
+import type { GameBundle } from "../../src/shared/schemas.js";
 
 /**
  * Gate 3: Dense-Q4 browser acceptance against the committed DuckDB revision named in `public/manifest.json`
@@ -25,6 +26,13 @@ const test = base.extend<{ pageErrors: string[] }>({
 
 const DEN_NOP = "0022600110";
 const INDEX_GAME_IDS = ["0022600110", "0022600335", "0022600181", "0022600203"] as const;
+
+async function usePublishedProviders(page: Page, providers: readonly string[]): Promise<void> {
+  const path = `/revisions/${REVISION}/games/${DEN_NOP}.json`;
+  const bundle = JSON.parse(readFileSync(new URL(`../../public${path}`, import.meta.url), "utf8")) as GameBundle;
+  const diagnoses = bundle.diagnoses.filter(({ provider }) => providers.includes(provider));
+  await page.route(`**${path}`, (route) => route.fulfill({ json: { ...bundle, diagnoses } }));
+}
 
 type Zone = "rim" | "non_rim_paint" | "midrange" | "corner_3" | "above_break_3";
 type ZoneGolden = Record<Zone, string>;
@@ -362,6 +370,32 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     await expect(page.locator('[data-testid^="claim-card-"]').first()).toHaveAttribute("data-testid", "claim-card-three_point_cold_spell");
   });
 
+  test("without AI diagnoses, deterministic citations expand the brush and restore on reload", async ({ page }) => {
+    await usePublishedProviders(page, []);
+    await openFilmRoom(page, "?provider=openai");
+    await expect(page.getByRole("heading", { name: "Deterministic Collapse Findings" })).toBeVisible();
+    await expect(page.getByRole("tablist", { name: "Diagnosis provider" })).toHaveCount(0);
+    await expect(page.locator('[data-testid^="claim-card-"]')).toHaveCount(4);
+
+    await page.getByTestId("preset-clutch").click();
+    await page.getByTestId("claim-card-rim_share_drop").getByTestId("citation-chip-534").click();
+    await expect(page.getByTestId("expanded-window-notice")).toContainText("#534");
+    await expectSearch(page, { play: "534", range: "530-807", claim: "rim_share_drop" });
+    await expect(page.getByTestId("play-row-534")).toHaveAttribute("aria-selected", "true");
+
+    await page.reload();
+    await expect(page.getByTestId("claim-card-rim_share_drop")).toHaveAttribute("data-active", "true");
+    await expect(page.getByTestId("play-row-534")).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("uses the sole published diagnosis when a link requests a missing provider", async ({ page }) => {
+    await usePublishedProviders(page, ["openai"]);
+    await openFilmRoom(page, "?provider=anthropic");
+    await expect(page.getByText("AI selection · GPT · gpt-5.4")).toBeVisible();
+    await expect(page.getByRole("tablist", { name: "Diagnosis provider" })).toHaveCount(0);
+    await expect(page.getByTestId("claim-card-three_point_cold_spell")).toHaveAttribute("data-active", "true");
+  });
+
   test("malformed query params degrade to defaults; control game shows Insufficient Evidence", async ({ page }) => {
     await openFilmRoom(page, "?play=1e2&range=abc&claim=invalid&provider=bogus");
     await expect(page.getByTestId("range-handle-start")).toHaveAttribute("aria-valuenow", "530");
@@ -376,6 +410,7 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     await expect(page.getByTestId("matchup-pill")).toHaveText("MIN 117 @ HOU 107 (FINAL)");
     await expect(page.getByTestId("insufficient-evidence-card")).toBeVisible();
     await expect(page.getByTestId("insufficient-evidence-card")).toContainText("Insufficient Evidence");
+    await expect(page.getByRole("tablist", { name: "Diagnosis provider" })).toHaveCount(0);
     await expect(page.locator('[data-testid^="claim-card-"]')).toHaveCount(0);
   });
 
