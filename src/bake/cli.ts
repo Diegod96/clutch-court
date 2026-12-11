@@ -1,9 +1,9 @@
-// Bake CLI: `pnpm bake --fixtures|--live [--no-ai] [--max-ai-calls=N] [--allow-regressions=a,b] [--out=dir]
+// Bake CLI: `pnpm bake --fixtures|--live [--season=YYYY] [--no-ai] [--max-ai-calls=N] [--allow-regressions=a,b] [--out=dir]
 //   [--prev-manifest=path|url] [--prev-origin=url] [--prev-dir=dir] [--fixture-dirs=a,b] [--ai-cache=path] [--live-cache-dir=dir]`
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type GameBundle,
@@ -24,7 +24,17 @@ import { PROMPT_VERSION } from "./ai/graph.js";
 import { configureTracing, createConfiguredProviderRunners, type StructuredDiagnosisRunner } from "./ai/providers.js";
 import { type DuckDbBakeResult, gameIndexEntry, runDuckDbBake, SCHEMA_VERSION } from "./duckdb.js";
 import { buildSeasonShotArtifacts } from "./seasonShots.js";
-import { type BakeSources, FIXTURE_GAME_DATES, fetchLiveSources, loadFixtureSources, REPO_ROOT } from "./sources.js";
+import {
+  type BakeSources,
+  DEFAULT_SEASON,
+  FIXTURE_GAME_DATES,
+  LIVE_UPSTREAM_PREFIX,
+  fetchLiveSources,
+  isSeasonEndYear,
+  liveUpstreamTag,
+  loadFixtureSources,
+  REPO_ROOT,
+} from "./sources.js";
 
 export const MAX_OUTPUT_FILES = 15_000;
 export const MAX_QUARANTINE_RATE = 0.02;
@@ -39,6 +49,8 @@ export type DiagnoseGameHook = (
 
 export interface BakeCliOptions {
   mode: "fixtures" | "live";
+  /** Live NBA season ending year (default 2027 for 2026–27). */
+  season?: number;
   /** Custom single-game fixture dirs (fixtures mode). Default: the 4 positive fixtures (and the positive-fixture gate). */
   fixtureDirs?: string[];
   /** Pre-loaded sources (skips loading/downloading). */
@@ -157,6 +169,50 @@ async function readJson(path: string): Promise<unknown> {
 
 async function readOptionalJson(path: string): Promise<unknown> {
   return existsSync(path) ? readJson(path) : undefined;
+}
+
+async function readPreviousManifest(
+  outDir: string,
+  options: BakeCliOptions,
+  fetchImpl: typeof fetch,
+  expectedLiveTag: string | null,
+): Promise<{ local: Manifest | null; previous: Manifest | null }> {
+  let local: Manifest | null = null;
+  let selected: Manifest | null = null;
+  try {
+    const localPath = join(outDir, "manifest.json");
+    if (existsSync(localPath)) local = ManifestSchema.parse(await readJson(localPath));
+
+    if (options.prevManifest) {
+      const raw = isUrl(options.prevManifest)
+        ? await fetchJson(options.prevManifest, fetchImpl)
+        : await readJson(resolve(REPO_ROOT, options.prevManifest));
+      selected = ManifestSchema.parse(raw);
+    } else if (options.prevOrigin) {
+      selected = ManifestSchema.parse(await fetchJson(`${trimSlash(options.prevOrigin)}/manifest.json`, fetchImpl));
+    } else if (options.prevDir) {
+      const path = join(resolve(REPO_ROOT, options.prevDir), "manifest.json");
+      if (!local || existsSync(path)) selected = ManifestSchema.parse(await readJson(path));
+    }
+  } catch (err) {
+    throw new BakeAbortError([`previous manifest unreadable: ${String(err)}`]);
+  }
+
+  for (const [label, manifest] of [["output directory", local], ["previous manifest", selected]] as const) {
+    if (!manifest) continue;
+    const found = manifest.upstreamTag;
+    const compatible = expectedLiveTag ? found === expectedLiveTag : !found.startsWith(LIVE_UPSTREAM_PREFIX);
+    if (!compatible) {
+      throw new BakeAbortError([
+        `${label} has incompatible bake sources (${found}); expected ${expectedLiveTag ?? "fixtures"}. Use a separate --out and previous revision inputs for the same season and mode.`,
+      ]);
+    }
+  }
+  const revisionsDir = join(outDir, "revisions");
+  if (expectedLiveTag && !local && existsSync(revisionsDir) && (await readdir(revisionsDir)).length > 0) {
+    throw new BakeAbortError([`cannot verify the season of existing revisions in ${revisionsDir} without manifest.json. Restore it or use a separate --out.`]);
+  }
+  return { local, previous: selected ?? local };
 }
 
 /**
@@ -290,12 +346,31 @@ export function defaultAiRunnersFromEnv(log: (m: string) => void = (m) => consol
 
 // ---------- Main ----------
 
+/** Follow symlinks even when the final output directory has yet to be created. */
+function resolveOutputPath(path: string): string {
+  if (existsSync(path)) return realpathSync(path);
+  return join(resolveOutputPath(dirname(path)), basename(path));
+}
+
 export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   const log = options.log ?? ((m: string) => console.error(`[bake] ${m}`));
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? (() => new Date());
   const checkedAt = now().toISOString();
+  const publicDir = resolve(REPO_ROOT, "public");
   const outDir = resolve(REPO_ROOT, options.outDir ?? "public");
+  const { season = DEFAULT_SEASON } = options;
+  if (options.season !== undefined && options.mode !== "live") throw new BakeUsageError("--season requires --live");
+  if (!isSeasonEndYear(season)) throw new BakeUsageError("--season must be a four-digit NBA season ending year");
+  if (season !== DEFAULT_SEASON) {
+    const resolvedPublic = resolveOutputPath(publicDir);
+    const resolvedOut = resolveOutputPath(outDir);
+    if (resolvedOut === resolvedPublic || resolvedOut.startsWith(`${resolvedPublic}${sep}`)) {
+      throw new BakeUsageError(`--season=${season} requires --out outside public/`);
+    }
+  }
+  const expectedLiveTag = options.mode === "live" ? liveUpstreamTag(season) : null;
+  const { local: localManifest, previous: prevManifest } = await readPreviousManifest(outDir, options, fetchImpl, expectedLiveTag);
   const maxAiCalls = options.maxAiCalls ?? DEFAULT_MAX_AI_CALLS;
   const allow = new Set(options.allowRegressions ?? []);
   const usingDefaultFixtures = options.mode === "fixtures" && !options.sources && !options.fixtureDirs;
@@ -303,8 +378,11 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   const sources =
     options.sources ??
     (options.mode === "live"
-      ? await fetchLiveSources({ fetchImpl, log, ...(options.liveCacheDir ? { cacheDir: options.liveCacheDir } : {}) })
+      ? await fetchLiveSources({ season, fetchImpl, log, ...(options.liveCacheDir ? { cacheDir: options.liveCacheDir } : {}) })
       : await loadFixtureSources(options.fixtureDirs));
+  if (sources.mode !== options.mode || (expectedLiveTag && sources.upstreamTag !== expectedLiveTag)) {
+    throw new BakeAbortError([`loaded sources (${sources.upstreamTag}) do not match the requested ${expectedLiveTag ?? "fixtures"} bake`]);
+  }
 
   const result: DuckDbBakeResult = await runDuckDbBake(sources);
   const reasons: string[] = [];
@@ -335,25 +413,6 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     prevOrigin = options.prevManifest.replace(/\/manifest\.json(\?.*)?$/, "");
   }
   if (prevOrigin) revisionSources.push(httpSource(prevOrigin, fetchImpl));
-
-  let prevManifest: Manifest | null = null;
-  try {
-    let raw: unknown;
-    if (options.prevManifest) {
-      raw = isUrl(options.prevManifest)
-        ? await fetchJson(options.prevManifest, fetchImpl)
-        : await readJson(resolve(REPO_ROOT, options.prevManifest));
-    } else if (options.prevOrigin) {
-      raw = await fetchJson(`${trimSlash(options.prevOrigin)}/manifest.json`, fetchImpl);
-    } else if (options.prevDir && existsSync(join(resolve(REPO_ROOT, options.prevDir), "manifest.json"))) {
-      raw = await readJson(join(resolve(REPO_ROOT, options.prevDir), "manifest.json"));
-    } else if (existsSync(join(outDir, "manifest.json"))) {
-      raw = await readJson(join(outDir, "manifest.json"));
-    }
-    if (raw !== undefined) prevManifest = ManifestSchema.parse(raw);
-  } catch (err) {
-    throw new BakeAbortError([`previous manifest unreadable: ${String(err)}`]);
-  }
 
   // Not fatal yet: a no-op run only needs prevManifest.previousRevision to be restorable.
   const priorLive = prevManifest ? await loadRevision(prevManifest.revision, revisionSources, log) : null;
@@ -459,9 +518,23 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   if (reasons.length > 0) throw new BakeAbortError(reasons);
 
   // ---------- Write (staging -> rename -> verify revisions -> manifest last) ----------
-  await mkdir(join(outDir, "revisions"), { recursive: true });
-  const staging = join(outDir, `.staging-${process.pid}-${randomBytes(4).toString("hex")}`);
+  await mkdir(outDir, { recursive: true });
+  const lock = join(outDir, ".bake-lock");
   try {
+    await mkdir(lock);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    throw new BakeAbortError([`another bake has locked ${outDir}`]);
+  }
+  const staging = join(outDir, `.staging-${process.pid}-${randomBytes(4).toString("hex")}`);
+  let fileCount: number;
+  try {
+    const existing = await readOptionalJson(join(outDir, "manifest.json"));
+    const published = existing === undefined ? null : ManifestSchema.parse(existing);
+    if (stableStringify(published) !== stableStringify(localManifest)) {
+      throw new BakeAbortError([`manifest.json in ${outDir} changed during this bake. Retry against the current revision.`]);
+    }
+    await mkdir(join(outDir, "revisions"), { recursive: true });
     await writeRevisionDir(join(staging, revision), current);
     const prevLocal = previousRevision ? join(outDir, "revisions", previousRevision) : null;
     const restorePrev = previous !== null && prevLocal !== null && !previousFromLocal;
@@ -491,19 +564,23 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     const tmpManifest = join(staging, "manifest.json");
     await writeFile(tmpManifest, toJson(manifest));
     await rename(tmpManifest, join(outDir, "manifest.json"));
+
+    // Prune stale revisions (retain current + at most one previous).
+    for (const e of await readdir(join(outDir, "revisions"), { withFileTypes: true })) {
+      if (!keep.has(e.name)) await rm(join(outDir, "revisions", e.name), { recursive: true, force: true });
+    }
+
+    const onDisk = ManifestSchema.parse(await readJson(join(outDir, "manifest.json")));
+    if (onDisk.revision !== revision) throw new Error("build gate: manifest.json revision mismatch");
+    fileCount = await countFiles(outDir);
+    if (fileCount >= MAX_OUTPUT_FILES) throw new Error(`build gate: ${fileCount} files under ${outDir} (>= ${MAX_OUTPUT_FILES})`);
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    try {
+      await rm(staging, { recursive: true, force: true });
+    } finally {
+      await rmdir(lock);
+    }
   }
-
-  // Prune stale revisions (retain current + at most one previous).
-  for (const e of await readdir(join(outDir, "revisions"), { withFileTypes: true })) {
-    if (!keep.has(e.name)) await rm(join(outDir, "revisions", e.name), { recursive: true, force: true });
-  }
-
-  const onDisk = ManifestSchema.parse(await readJson(join(outDir, "manifest.json")));
-  if (onDisk.revision !== revision) throw new Error("build gate: manifest.json revision mismatch");
-  const fileCount = await countFiles(outDir);
-  if (fileCount >= MAX_OUTPUT_FILES) throw new Error(`build gate: ${fileCount} files under ${outDir} (>= ${MAX_OUTPUT_FILES})`);
 
   log(
     `published ${revision} (${bundles.length} games, ${result.pendingGames.length} pending, ${result.quarantinedGames.length} quarantined, previous ${previousRevision ?? "none"}, ${fileCount} files)`,
@@ -529,6 +606,7 @@ export class BakeUsageError extends Error {
 }
 
 const VALUE_FLAGS = new Set([
+  "season",
   "max-ai-calls",
   "allow-regressions",
   "out",
@@ -566,10 +644,19 @@ export function parseBakeArgs(argv: readonly string[]): BakeCliOptions {
   if (maxAi !== undefined && !/^\d+$/.test(maxAi)) throw new BakeUsageError("--max-ai-calls must be a non-negative integer");
   const fixtureDirs = list(values.get("fixture-dirs"));
   if (fixtureDirs && bools.has("live")) throw new BakeUsageError("--fixture-dirs requires --fixtures");
+  const rawSeason = values.get("season");
+  const season = rawSeason === undefined ? undefined : Number(rawSeason);
+  if (season !== undefined) {
+    if (!bools.has("live")) throw new BakeUsageError("--season requires --live");
+    if (!isSeasonEndYear(season) || String(season) !== rawSeason) {
+      throw new BakeUsageError("--season must be a four-digit NBA season ending year");
+    }
+  }
   const opt = <K extends string, V>(k: K, v: V | undefined) => (v === undefined ? {} : ({ [k]: v } as Record<K, V>));
   return {
     mode: bools.has("live") ? "live" : "fixtures",
     noAi: bools.has("no-ai"),
+    ...opt("season", season),
     ...opt("maxAiCalls", maxAi === undefined ? undefined : Number(maxAi)),
     ...opt("allowRegressions", list(values.get("allow-regressions"))),
     ...opt("outDir", values.get("out")),

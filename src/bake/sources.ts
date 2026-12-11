@@ -7,19 +7,33 @@ import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
-export const SEASON = 2027;
+/** SportsDataverse identifies NBA seasons by their ending year. */
+export const DEFAULT_SEASON = 2027;
 export const RELEASE_BASE_URL = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download";
 export const RELEASE_API_BASE_URL = "https://api.github.com/repos/sportsdataverse/sportsdataverse-data/releases/tags";
 
 export const DATASETS = {
-  pbp: { tag: "nba_stats_pbp", asset: `nba_play_by_play_${SEASON}.parquet` },
-  lineups: { tag: "nba_stats_game_lineups", asset: `nba_lineups_${SEASON}.parquet` },
-  possessions: { tag: "nba_stats_possessions", asset: `nba_possessions_${SEASON}.parquet` },
-  teamGameLogs: { tag: "nba_stats_team_game_logs", asset: `team_game_logs_${SEASON}.parquet` },
+  pbp: { tag: "nba_stats_pbp", assetPrefix: "nba_play_by_play" },
+  lineups: { tag: "nba_stats_game_lineups", assetPrefix: "nba_lineups" },
+  possessions: { tag: "nba_stats_possessions", assetPrefix: "nba_possessions" },
+  teamGameLogs: { tag: "nba_stats_team_game_logs", assetPrefix: "team_game_logs" },
 } as const;
 export type DatasetKey = keyof typeof DATASETS;
 
-export const datasetUrl = (key: DatasetKey) => `${RELEASE_BASE_URL}/${DATASETS[key].tag}/${DATASETS[key].asset}`;
+export const isSeasonEndYear = (year: number) => Number.isInteger(year) && year >= 1000 && year <= 9999;
+
+const CORE_RELEASE_TAGS = `${DATASETS.pbp.tag},${DATASETS.lineups.tag},${DATASETS.possessions.tag}`;
+export const LIVE_UPSTREAM_PREFIX = `${CORE_RELEASE_TAGS}@`;
+export const liveUpstreamTag = (season: number) => `${LIVE_UPSTREAM_PREFIX}${season}`;
+
+function datasetLocation(key: DatasetKey, season: number) {
+  if (!isSeasonEndYear(season)) throw new BakeSourceError("season must be a four-digit NBA season ending year");
+  const { tag, assetPrefix } = DATASETS[key];
+  const asset = `${assetPrefix}_${season}.parquet`;
+  return { tag, asset, url: `${RELEASE_BASE_URL}/${tag}/${asset}` };
+}
+
+export const datasetUrl = (key: DatasetKey, season = DEFAULT_SEASON) => datasetLocation(key, season).url;
 
 export const DEFAULT_FIXTURE_DIRS = [
   "fixtures/flagship-collapse",
@@ -88,7 +102,7 @@ export async function loadFixtureSources(fixtureDirs: readonly string[] = DEFAUL
 
   return {
     mode: "fixtures",
-    upstreamTag: `fixtures:${DATASETS.pbp.tag},${DATASETS.lineups.tag},${DATASETS.possessions.tag}`,
+    upstreamTag: `fixtures:${CORE_RELEASE_TAGS}`,
     pbpFiles,
     lineupFiles,
     possessionFiles,
@@ -98,6 +112,8 @@ export async function loadFixtureSources(fixtureDirs: readonly string[] = DEFAUL
 }
 
 export interface FetchLiveOptions {
+  /** NBA season ending year (default 2027 for 2026–27). */
+  season?: number;
   cacheDir?: string;
   /** Asset file name (e.g. `nba_play_by_play_2027.parquet`) -> expected SHA-256; mismatch fails closed. */
   expectedSha256?: Partial<Record<string, string>>;
@@ -141,8 +157,10 @@ async function downloadVerified(url: string, dest: string, expectedSha256: strin
   }
 }
 
-/** Downloads the pinned season-2027 Parquet files (one file per dataset-season) and verifies SHA-256 before caching. */
+/** Downloads one Parquet file per selected dataset and verifies SHA-256 before caching. */
 export async function fetchLiveSources(options: FetchLiveOptions = {}): Promise<BakeSources> {
+  const { season = DEFAULT_SEASON } = options;
+  if (!isSeasonEndYear(season)) throw new BakeSourceError("season must be a four-digit NBA season ending year");
   const fetchImpl = options.fetchImpl ?? fetch;
   const log = options.log ?? (() => {});
   const cacheDir = resolve(REPO_ROOT, options.cacheDir ?? "data/raw");
@@ -150,10 +168,10 @@ export async function fetchLiveSources(options: FetchLiveOptions = {}): Promise<
 
   const fileSha256: Record<string, string> = {};
   const fetchOne = async (key: DatasetKey) => {
-    const { tag, asset } = DATASETS[key];
+    const { tag, asset, url } = datasetLocation(key, season);
     const dest = join(cacheDir, asset);
     const expected = options.expectedSha256?.[asset] ?? (await fetchReleaseDigest(tag, asset, fetchImpl));
-    const sha = await downloadVerified(datasetUrl(key), dest, expected, fetchImpl);
+    const sha = await downloadVerified(url, dest, expected, fetchImpl);
     fileSha256[displayPath(dest)] = sha;
     return dest;
   };
@@ -172,7 +190,7 @@ export async function fetchLiveSources(options: FetchLiveOptions = {}): Promise<
 
   return {
     mode: "live",
-    upstreamTag: `${DATASETS.pbp.tag},${DATASETS.lineups.tag},${DATASETS.possessions.tag}@${SEASON}`,
+    upstreamTag: liveUpstreamTag(season),
     pbpFiles: [pbp],
     lineupFiles: [lineups],
     possessionFiles: [possessions],
