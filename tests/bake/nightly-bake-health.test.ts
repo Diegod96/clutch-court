@@ -147,6 +147,14 @@ describe("nightly game freshness", () => {
     expect(warnings[0]).not.toContain(ids[5]);
   });
 
+  it.each([
+    [dec8, "2026-12-09"],
+    ["2026-12-09", dec8],
+  ])("rejects conflicting dates for one indexed game in either order (%s then %s)", async (first, second) => {
+    const distDir = await writeSnapshot(snapshot("conflict", [game(firstFinal, first), game(firstFinal, second), game(secondFinal)]));
+    await expect(checkNightlyHealth({ distDir, now, fetcher: scheduleFetch() })).rejects.toThrow("Conflicting index dates");
+  });
+
   it("checks the revision served by the public site after a green deploy", async () => {
     const distDir = await writeSnapshot(snapshot("deployed", latestFinals));
     const old = snapshot("still-served", [game(firstFinal)]);
@@ -188,6 +196,7 @@ describe("nightly game freshness", () => {
     ["an empty schedule", schedule()],
     ["date rows without games", schedule({ gameDate: dec8, games: [] })],
     ["an invalid game date", schedule({ gameDate: "12/32/2026", games: [final(firstFinal)] })],
+    ["an invalid game time", schedule({ gameDate: "12/08/2026 99:99:99", games: [final(firstFinal)] })],
     ["an invalid game ID", schedule({ gameDate: dec8, games: [final("missing")] })],
     ["an invalid game status", schedule({ gameDate: dec8, games: [{ gameId: firstFinal, gameStatus: "Final" }] })],
     ["conflicting dates for a final", schedule(

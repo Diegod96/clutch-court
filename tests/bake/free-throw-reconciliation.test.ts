@@ -147,6 +147,18 @@ describe("generic free-throw reconciliation", { timeout: BAKE_TIMEOUT }, () => {
       actionNumber: 32,
     },
     {
+      name: "a possession that credits offense and defense to the same team",
+      kind: "possessionFiles",
+      sql: "UPDATE fixture SET defense_team_id = offense_team_id WHERE possession_number = 10",
+      actionNumber: 32,
+    },
+    {
+      name: "a possession with no defending team",
+      kind: "possessionFiles",
+      sql: "UPDATE fixture SET defense_team_id = NULL WHERE possession_number = 10",
+      actionNumber: 32,
+    },
+    {
       name: "conflicting possession points that cancel out in the game total",
       kind: "possessionFiles",
       sql: "UPDATE fixture SET points = 1 WHERE possession_number IN (6, 10)",

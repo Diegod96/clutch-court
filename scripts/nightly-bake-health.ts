@@ -12,7 +12,7 @@ const MAX_MISSING_EXAMPLES = 5;
 // Regular season, playoffs, play-in, and NBA Cup final, as in the Live schedule.
 const COMPETITIVE_GAME_ID = /^00[2456]\d{7}$/;
 const ScheduleDateSchema = z.string()
-  .transform((date) => date.replace(/^(\d{2})\/(\d{2})\/(\d{4})(?: \d{2}:\d{2}:\d{2})?$/, "$3-$1-$2"))
+  .transform((date) => date.replace(/^(\d{2})\/(\d{2})\/(\d{4})(?: (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$/, "$3-$1-$2"))
   .pipe(z.iso.date());
 const ScheduleSchema = z.object({
   leagueSchedule: z.object({
@@ -31,11 +31,15 @@ async function readSnapshot(read: ReadJson) {
   const index = GameIndexSchema.parse(await read(`revisions/${manifest.revision}/index.json`));
   if (index.revision !== manifest.revision) throw new Error("Index revision differs from manifest");
   // An empty bake can use today's date in the manifest. Only indexed games count as published.
-  const latestDate = index.games.reduce<string | null>(
-    (latest, { gameDate }) => latest === null || gameDate > latest ? gameDate : latest,
-    null,
-  );
-  return { manifest, latestDate, games: index.games };
+  const indexedDates = new Map<string, string>();
+  let latestDate: string | null = null;
+  for (const { gameId, gameDate } of index.games) {
+    const previous = indexedDates.get(gameId);
+    if (previous && previous !== gameDate) throw new Error("Conflicting index dates for a game");
+    indexedDates.set(gameId, gameDate);
+    if (latestDate === null || gameDate > latestDate) latestDate = gameDate;
+  }
+  return { manifest, latestDate, indexedDates };
 }
 
 function latestDueSlate(scheduleJson: unknown, cutoff: string) {
@@ -57,8 +61,7 @@ function latestDueSlate(scheduleJson: unknown, cutoff: string) {
 }
 
 function checkSlateCoverage(slate: NonNullable<ReturnType<typeof latestDueSlate>>, snapshot: Awaited<ReturnType<typeof readSnapshot>>) {
-  const { manifest, games } = snapshot;
-  const indexedDates = new Map(games.map(({ gameId, gameDate }) => [gameId, gameDate]));
+  const { manifest, indexedDates } = snapshot;
   const missing = slate.gameIds.filter((id) => indexedDates.get(id) !== slate.date);
   const coverage = `${slate.date} (${slate.gameIds.length - missing.length}/${slate.gameIds.length} finals indexed on that date)`;
   if (missing.length === 0) return { coverage, warning: null };
@@ -136,14 +139,14 @@ export async function checkNightlyHealth({
     if (warning) warnings.push(warning);
   }
 
-  const { manifest, latestDate, games } = published;
+  const { manifest, latestDate, indexedDates } = published;
   const summary = [
     "### Game freshness",
     "",
     `- Status: ${freshness}`,
     `- Source: ${source}`,
     `- Revision: \`${manifest.revision}\``,
-    `- Latest indexed game: ${latestDate ?? "none"} (${games.length} games)`,
+    `- Latest indexed game: ${latestDate ?? "none"} (${indexedDates.size} games)`,
     `- Latest due NBA slate: ${dueSlate}`,
     `- Cutoff: ${cutoff} ET (grace days: ${graceDays}, current date excluded)`,
     `- Manifest checked at: ${manifest.checkedAt}`,
