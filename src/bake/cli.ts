@@ -2,7 +2,7 @@
 //   [--prev-manifest=path|url] [--prev-origin=url] [--prev-dir=dir] [--fixture-dirs=a,b] [--ai-cache=path] [--live-cache-dir=dir]`
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -200,6 +200,11 @@ async function readPreviousManifest(
 
   for (const [label, manifest] of [["output directory", local], ["previous manifest", selected]] as const) {
     if (!manifest) continue;
+    for (const revision of [manifest.revision, manifest.previousRevision]) {
+      if (revision !== null && !/^[A-Za-z0-9_-]+$/.test(revision)) {
+        throw new BakeAbortError([`${label} contains an invalid revision name: ${revision}`]);
+      }
+    }
     const found = manifest.upstreamTag;
     const compatible = expectedLiveTag ? found === expectedLiveTag : !found.startsWith(LIVE_UPSTREAM_PREFIX);
     if (!compatible) {
@@ -212,7 +217,18 @@ async function readPreviousManifest(
   if (expectedLiveTag && !local && existsSync(revisionsDir) && (await readdir(revisionsDir)).length > 0) {
     throw new BakeAbortError([`cannot verify the season of existing revisions in ${revisionsDir} without manifest.json. Restore it or use a separate --out.`]);
   }
-  return { local, previous: selected ?? local };
+  if (!local || !selected) return { local, previous: selected ?? local };
+  if (local.revision === selected.revision) {
+    return { local, previous: local.previousRevision === null ? selected : local };
+  }
+  // Preserve the newer known history regardless of which source supplied it. An intentional
+  // rollback to the older dataset still goes through Gate 3 and keeps the displaced revision.
+  const localIsSuccessor = local.previousRevision === selected.revision;
+  const selectedIsSuccessor = selected.previousRevision === local.revision;
+  if (localIsSuccessor !== selectedIsSuccessor) return { local, previous: localIsSuccessor ? local : selected };
+  throw new BakeAbortError([
+    `output revision ${local.revision} and supplied previous revision ${selected.revision} have conflicting histories. Use the authoritative history with a separate --out.`,
+  ]);
 }
 
 /**
@@ -239,23 +255,25 @@ interface RevisionSource {
   load(rev: string): Promise<RevisionData | null>;
 }
 
+async function readRevisionDir(dir: string, rev: string): Promise<RevisionData | null> {
+  if (!existsSync(join(dir, "index.json"))) return null;
+  const index = GameIndexSchema.parse(await readJson(join(dir, "index.json")));
+  if (index.revision !== rev) throw new Error(`index.json revision ${index.revision} != ${rev}`);
+  const games: GameBundle[] = [];
+  for (const g of index.games) {
+    const b = GameBundleSchema.parse(await readJson(join(dir, "games", `${g.gameId}.json`)));
+    if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
+    games.push(b);
+  }
+  const season = await loadSeason(rev, await readOptionalJson(join(dir, "baselines.json")), (tri) =>
+    readJson(join(dir, "teams", `${tri}.json`)),
+  );
+  return { revision: rev, index, games, season };
+}
+
 const dirSource = (root: string): RevisionSource => ({
   label: root,
-  async load(rev) {
-    const dir = join(root, "revisions", rev);
-    if (!existsSync(join(dir, "index.json"))) return null;
-    const index = GameIndexSchema.parse(await readJson(join(dir, "index.json")));
-    const games: GameBundle[] = [];
-    for (const g of index.games) {
-      const b = GameBundleSchema.parse(await readJson(join(dir, "games", `${g.gameId}.json`)));
-      if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
-      games.push(b);
-    }
-    const season = await loadSeason(rev, await readOptionalJson(join(dir, "baselines.json")), (tri) =>
-      readJson(join(dir, "teams", `${tri}.json`)),
-    );
-    return { revision: rev, index, games, season };
-  },
+  load: (rev) => readRevisionDir(join(root, "revisions", rev), rev),
 });
 
 const httpSource = (origin: string, fetchImpl: typeof fetch): RevisionSource => ({
@@ -280,15 +298,13 @@ async function loadRevision(
   rev: string,
   sources: readonly RevisionSource[],
   log: (m: string) => void,
-): Promise<{ data: RevisionData; fromLocal: boolean } | null> {
-  for (let i = 0; i < sources.length; i++) {
-    const s = sources[i];
-    if (!s) continue;
+): Promise<RevisionData | null> {
+  for (const s of sources) {
     try {
       const data = await s.load(rev);
       if (data) {
         if (data.index.revision !== rev) throw new Error(`index.json revision ${data.index.revision} != ${rev}`);
-        return { data, fromLocal: i === 0 };
+        return data;
       }
     } catch (err) {
       log(`revision ${rev} not restorable from ${s.label}: ${String(err)}`);
@@ -298,6 +314,41 @@ async function loadRevision(
 }
 
 // ---------- File helpers ----------
+
+async function pathStat(path: string) {
+  try {
+    return await lstat(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return null;
+  }
+}
+
+async function assertCanonicalDirectory(dir: string): Promise<void> {
+  const entry = await pathStat(dir);
+  if ((entry && !entry.isDirectory()) || resolveOutputPath(dir) !== dir) {
+    throw new BakeAbortError([`publication directory is redirected or is not a directory: ${dir}`]);
+  }
+}
+
+async function assertPublicationPaths(root: string): Promise<void> {
+  await assertCanonicalDirectory(root);
+  await assertCanonicalDirectory(join(root, "revisions"));
+  const manifestPath = join(root, "manifest.json");
+  const manifest = await pathStat(manifestPath);
+  if (manifest && !manifest.isFile()) {
+    throw new BakeAbortError([`publication manifest must be a regular file: ${manifestPath}`]);
+  }
+}
+
+async function assertOrdinaryRevisionTree(dir: string): Promise<void> {
+  if (!existsSync(dir)) return;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) await assertOrdinaryRevisionTree(path);
+    else if (!entry.isFile()) throw new BakeAbortError([`publication revision path is redirected or is not a regular file: ${path}`]);
+  }
+}
 
 async function countFiles(dir: string, skip?: (rel: string) => boolean, rel = ""): Promise<number> {
   if (!existsSync(dir)) return 0;
@@ -324,15 +375,61 @@ async function writeRevisionDir(dir: string, data: RevisionData): Promise<void> 
   }
 }
 
-async function replaceDir(staged: string, target: string): Promise<void> {
-  if (existsSync(target)) {
-    const trash = `${target}.old-${randomBytes(4).toString("hex")}`;
-    await rename(target, trash);
-    await rename(staged, target);
-    await rm(trash, { recursive: true, force: true });
-  } else {
-    await rename(staged, target);
+interface RevisionInstall {
+  target: string;
+  displaced: string | null;
+  installed: boolean;
+}
+
+async function installRevision(staged: string, target: string, changes: RevisionInstall[]): Promise<void> {
+  const entry = await pathStat(target);
+  if (entry && !entry.isDirectory()) throw new Error(`revision target is not a directory: ${target}`);
+  const displaced = entry ? `${target}.old-${randomBytes(8).toString("hex")}` : null;
+  if (displaced) await rename(target, displaced);
+  const change = { target, displaced, installed: false };
+  changes.push(change);
+  await rename(staged, target);
+  change.installed = true;
+}
+
+async function undoInstalls(changes: RevisionInstall[], cause: unknown): Promise<never> {
+  const restoreErrors: unknown[] = [];
+  for (const change of changes.reverse()) {
+    try {
+      if (change.installed) await rm(change.target, { recursive: true });
+      if (change.displaced) await rename(change.displaced, change.target);
+    } catch (err) {
+      restoreErrors.push(new Error(`could not restore revision ${change.target} from ${change.displaced ?? "staging"}`, { cause: err }));
+    }
   }
+  if (restoreErrors.length > 0) throw new AggregateError([cause, ...restoreErrors], `publication failed and revision recovery is required: ${String(restoreErrors[0])}`);
+  throw cause;
+}
+
+function sameRevision(saved: RevisionData, expected: RevisionData): boolean {
+  return stableStringify(saved.index) === stableStringify(expected.index)
+    && saved.games.length === expected.games.length
+    && saved.games.every((game, i) => stableStringify(game) === stableStringify(expected.games[i]))
+    && stableStringify(saved.season) === stableStringify(expected.season);
+}
+
+const revisionFileCount = (data: RevisionData) => 1 + data.games.length + (data.season ? 1 + data.season.teams.length : 0);
+
+async function prepareRevision(data: RevisionData, staging: string, revisions: string, log: (m: string) => void): Promise<string | null> {
+  const target = join(revisions, data.revision);
+  let existing: RevisionData | null = null;
+  try {
+    existing = await readRevisionDir(target, data.revision);
+  } catch (err) {
+    log(`repairing revision ${data.revision}: ${String(err)}`);
+  }
+  if (existing && sameRevision(existing, data) && (await countFiles(target)) === revisionFileCount(data)) return null;
+
+  const staged = join(staging, data.revision);
+  await writeRevisionDir(staged, data);
+  const verified = await readRevisionDir(staged, data.revision);
+  if (!verified || (data.season && !verified.season)) throw new Error(`build gate: incomplete staged revision ${data.revision}`);
+  return staged;
 }
 
 // ---------- AI runners ----------
@@ -358,17 +455,23 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   const now = options.now ?? (() => new Date());
   const checkedAt = now().toISOString();
   const publicDir = resolve(REPO_ROOT, "public");
-  const outDir = resolve(REPO_ROOT, options.outDir ?? "public");
+  const requestedOut = resolve(REPO_ROOT, options.outDir ?? "public");
+  const outDir = resolveOutputPath(requestedOut);
   const { season = DEFAULT_SEASON } = options;
   if (options.season !== undefined && options.mode !== "live") throw new BakeUsageError("--season requires --live");
   if (!isSeasonEndYear(season)) throw new BakeUsageError("--season must be a four-digit NBA season ending year");
   if (season !== DEFAULT_SEASON) {
     const resolvedPublic = resolveOutputPath(publicDir);
-    const resolvedOut = resolveOutputPath(outDir);
-    if (resolvedOut === resolvedPublic || resolvedOut.startsWith(`${resolvedPublic}${sep}`)) {
+    if (outDir === resolvedPublic || outDir.startsWith(`${resolvedPublic}${sep}`)) {
       throw new BakeUsageError(`--season=${season} requires --out outside public/`);
     }
   }
+  if ((await pathStat(requestedOut))?.isSymbolicLink()) {
+    throw new BakeAbortError([`publication directory is a symlink: ${requestedOut}`]);
+  }
+  const revisionsDir = join(outDir, "revisions");
+  await assertPublicationPaths(outDir);
+  await assertOrdinaryRevisionTree(revisionsDir);
   const expectedLiveTag = options.mode === "live" ? liveUpstreamTag(season) : null;
   const { local: localManifest, previous: prevManifest } = await readPreviousManifest(outDir, options, fetchImpl, expectedLiveTag);
   const maxAiCalls = options.maxAiCalls ?? DEFAULT_MAX_AI_CALLS;
@@ -384,7 +487,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     throw new BakeAbortError([`loaded sources (${sources.upstreamTag}) do not match the requested ${expectedLiveTag ?? "fixtures"} bake`]);
   }
 
-  const result: DuckDbBakeResult = await runDuckDbBake(sources);
+  const result: DuckDbBakeResult = await runDuckDbBake(sources, { season });
   const reasons: string[] = [];
 
   // Gate 1: every default positive fixture must bake ok.
@@ -420,7 +523,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     // Gate 3: no previously published game may regress to pending/quarantined/missing.
     const okNow = new Set(result.games.map((g) => g.gameId));
     const status = new Map(result.statuses.map((s) => [s.gameId, s]));
-    for (const g of priorLive.data.index.games) {
+    for (const g of priorLive.index.games) {
       if (okNow.has(g.gameId) || allow.has(g.gameId)) continue;
       const st = status.get(g.gameId);
       reasons.push(`regression: published game ${g.gameId} is now ${st ? `${st.status}${st.code ? ` (${st.code})` : ""}` : "missing"}`);
@@ -447,7 +550,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
       const aiCachePath = resolve(REPO_ROOT, options.aiCachePath ?? DEFAULT_AI_CACHE_PATH);
       // Clean CI runners have no cache file: seed from the published bundles; the on-disk cache wins.
       const cache = {
-        ...seedCacheFromBundles(priorLive?.data.games ?? [], { promptVersion: PROMPT_VERSION, schemaVersion: SCHEMA_VERSION }),
+        ...seedCacheFromBundles(priorLive?.games ?? [], { promptVersion: PROMPT_VERSION, schemaVersion: SCHEMA_VERSION }),
         ...(await loadDiagnosisCache(aiCachePath)),
       };
       const budget: AiBudget = { maxAiCalls, callsUsed: 0 };
@@ -473,7 +576,6 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   // Previous revision to keep alongside current (carry-forward on a no-op run).
   let previousRevision: string | null = null;
   let previous: RevisionData | null = null;
-  let previousFromLocal = false;
   if (prevManifest) {
     let loaded = priorLive;
     if (prevManifest.revision !== revision) {
@@ -484,16 +586,12 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     }
     if (previousRevision !== null) {
       if (!loaded) reasons.push(`previous revision ${previousRevision} could not be restored`);
-      else {
-        previous = loaded.data;
-        previousFromLocal = loaded.fromLocal;
-      }
+      else previous = loaded;
     }
   }
   if (previousRevision === revision) {
     previousRevision = null;
     previous = null;
-    previousFromLocal = false;
   }
 
   const manifest: Manifest = ManifestSchema.parse({
@@ -512,12 +610,12 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   // Gate 4: projected file count.
   const keep = new Set([revision, ...(previousRevision ? [previousRevision] : [])]);
   const untouched = await countFiles(outDir, (rel) => rel === "manifest.json" || rel === "revisions" || rel.startsWith(".staging-"));
-  const revFiles = (d: RevisionData | null) => (d ? 1 + d.games.length + (d.season ? 1 + d.season.teams.length : 0) : 0);
-  const projected = untouched + 1 + revFiles(current) + revFiles(previous);
+  const projected = untouched + 1 + revisionFileCount(current) + (previous ? revisionFileCount(previous) : 0);
   if (projected >= MAX_OUTPUT_FILES) reasons.push(`projected output file count ${projected} >= ${MAX_OUTPUT_FILES}`);
   if (reasons.length > 0) throw new BakeAbortError(reasons);
 
-  // ---------- Write (staging -> rename -> verify revisions -> manifest last) ----------
+  // ---------- Write (validate staging -> install revisions -> commit manifest -> prune) ----------
+  await assertPublicationPaths(outDir);
   await mkdir(outDir, { recursive: true });
   const lock = join(outDir, ".bake-lock");
   try {
@@ -526,59 +624,59 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     throw new BakeAbortError([`another bake has locked ${outDir}`]);
   }
-  const staging = join(outDir, `.staging-${process.pid}-${randomBytes(4).toString("hex")}`);
+  let staging: string | undefined;
+  let committed = false;
+  const installs: RevisionInstall[] = [];
   let fileCount: number;
   try {
+    await assertPublicationPaths(outDir);
+    await assertOrdinaryRevisionTree(revisionsDir);
     const existing = await readOptionalJson(join(outDir, "manifest.json"));
     const published = existing === undefined ? null : ManifestSchema.parse(existing);
     if (stableStringify(published) !== stableStringify(localManifest)) {
       throw new BakeAbortError([`manifest.json in ${outDir} changed during this bake. Retry against the current revision.`]);
     }
-    await mkdir(join(outDir, "revisions"), { recursive: true });
-    await writeRevisionDir(join(staging, revision), current);
-    const prevLocal = previousRevision ? join(outDir, "revisions", previousRevision) : null;
-    const restorePrev = previous !== null && prevLocal !== null && !previousFromLocal;
-    if (restorePrev && previous) await writeRevisionDir(join(staging, previous.revision), previous);
-
-    await replaceDir(join(staging, revision), join(outDir, "revisions", revision));
-    if (restorePrev && previous && prevLocal) await replaceDir(join(staging, previous.revision), prevLocal);
-
-    // Validate every kept revision directory on disk BEFORE publishing manifest.json.
-    for (const rev of keep) {
-      const dir = join(outDir, "revisions", rev);
-      if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`build gate: missing ${dir}`);
-      const idx = GameIndexSchema.parse(await readJson(join(dir, "index.json")));
-      if (idx.revision !== rev) throw new Error(`build gate: ${dir}/index.json has revision ${idx.revision}`);
-      for (const g of idx.games) {
-        const b = GameBundleSchema.parse(await readJson(join(dir, "games", `${g.gameId}.json`)));
-        if (b.gameId !== g.gameId) throw new Error(`build gate: ${dir}/games/${g.gameId}.json has gameId ${b.gameId}`);
-      }
-      // Season artifacts: required on the current revision, optional on a carried-forward legacy Slice 1 one.
-      const rawBaselines = await readOptionalJson(join(dir, "baselines.json"));
-      if (rawBaselines === undefined && rev === revision) throw new Error(`build gate: missing ${dir}/baselines.json`);
-      await loadSeason(rev, rawBaselines, (tri) => readJson(join(dir, "teams", `${tri}.json`))).catch((err: unknown) => {
-        throw new Error(`build gate: ${dir}: ${String(err)}`);
-      });
+    staging = await mkdtemp(join(outDir, `.staging-${process.pid}-`));
+    const changes = new Map<string, string>();
+    for (const data of previous ? [current, previous] : [current]) {
+      const prepared = await prepareRevision(data, staging, revisionsDir, log);
+      if (prepared) changes.set(data.revision, prepared);
     }
-
     const tmpManifest = join(staging, "manifest.json");
     await writeFile(tmpManifest, toJson(manifest));
+    await assertPublicationPaths(outDir);
+    await assertOrdinaryRevisionTree(revisionsDir);
+    await mkdir(revisionsDir, { recursive: true });
+    for (const [rev, prepared] of changes) {
+      await assertPublicationPaths(outDir);
+      await installRevision(prepared, join(revisionsDir, rev), installs);
+    }
+    await assertPublicationPaths(outDir);
     await rename(tmpManifest, join(outDir, "manifest.json"));
+    committed = true;
 
     // Prune stale revisions (retain current + at most one previous).
-    for (const e of await readdir(join(outDir, "revisions"), { withFileTypes: true })) {
-      if (!keep.has(e.name)) await rm(join(outDir, "revisions", e.name), { recursive: true, force: true });
+    await assertPublicationPaths(outDir);
+    for (const e of await readdir(revisionsDir, { withFileTypes: true })) {
+      if (!keep.has(e.name)) await rm(join(revisionsDir, e.name), { recursive: true, force: true });
     }
 
     const onDisk = ManifestSchema.parse(await readJson(join(outDir, "manifest.json")));
     if (onDisk.revision !== revision) throw new Error("build gate: manifest.json revision mismatch");
     fileCount = await countFiles(outDir);
     if (fileCount >= MAX_OUTPUT_FILES) throw new Error(`build gate: ${fileCount} files under ${outDir} (>= ${MAX_OUTPUT_FILES})`);
+  } catch (err) {
+    if (committed || installs.length === 0) throw err;
+    await assertCanonicalDirectory(outDir);
+    await assertCanonicalDirectory(revisionsDir);
+    return await undoInstalls(installs, err);
   } finally {
-    try {
-      await rm(staging, { recursive: true, force: true });
-    } finally {
-      await rmdir(lock);
+    if (resolveOutputPath(outDir) === outDir) {
+      try {
+        if (staging) await rm(staging, { recursive: true, force: true });
+      } finally {
+        await rmdir(lock);
+      }
     }
   }
 
@@ -589,7 +687,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     revision,
     previousRevision,
     noOp: prevManifest?.revision === revision,
-    outDir,
+    outDir: requestedOut,
     manifest,
     index,
     pendingGames: result.pendingGames,
