@@ -226,10 +226,11 @@ function FilmRoom({
     () => sliceWindowPlays(plays, activeRange[0], activeRange[1]),
     [plays, activeRange],
   );
-  const activeWindowShots = useMemo(() => {
-    const actionSet = new Set(windowPlays.map((p) => p.actionNumber));
-    return bundle.shots.filter((s) => s.teamId === focusTeamId && actionSet.has(s.actionNumber));
-  }, [bundle.shots, windowPlays, focusTeamId]);
+  const visiblePlayActions = useMemo(() => new Set(windowPlays.map((p) => p.actionNumber)), [windowPlays]);
+  const activeWindowShots = useMemo(
+    () => bundle.shots.filter((s) => s.teamId === focusTeamId && visiblePlayActions.has(s.actionNumber)),
+    [bundle.shots, visiblePlayActions, focusTeamId],
+  );
   const q1ToQ3Shots = useMemo(
     () => bundle.shots.filter((s) => s.teamId === focusTeamId && s.period <= 3),
     [bundle.shots, focusTeamId],
@@ -237,17 +238,20 @@ function FilmRoom({
 
   const diagnosisView = useMemo(() => getDiagnosisView(bundle, search.provider), [bundle, search.provider]);
   const { activeDiagnosis, claims } = diagnosisView;
-  const activeClaim: PublishedClaim | undefined =
-    claims.find((c) => c.findingId === search.claim) ?? claims[0];
+  const requestedPlay = search.play !== undefined && visiblePlayActions.has(search.play) ? search.play : undefined;
+  const requestedClaim = claims.find((c) => c.findingId === search.claim);
+  const visibleCitation = (claim: PublishedClaim | undefined) =>
+    claim?.exampleActionNumbers.find((an) => visiblePlayActions.has(an));
+  const preferredCitation = visibleCitation(requestedClaim);
+  const visibleClaim = requestedPlay === undefined && preferredCitation === undefined
+    ? claims.find((claim) => visibleCitation(claim) !== undefined)
+    : undefined;
+  const activeClaim = requestedClaim ?? visibleClaim ?? claims[0];
   const effectiveClaim: FindingId | undefined = activeClaim?.findingId;
   const citedActionNumbers: readonly number[] = activeClaim?.exampleActionNumbers ?? [];
 
-  const playActions = useMemo(() => new Set(plays.map((p) => p.actionNumber)), [plays]);
-  const firstCited = citedActionNumbers.find((an) => playActions.has(an));
   const activePlayActionNumber: number | null =
-    search.play !== undefined && playActions.has(search.play)
-      ? search.play
-      : (firstCited ?? windowPlays[0]?.actionNumber ?? null);
+    requestedPlay ?? preferredCitation ?? visibleCitation(visibleClaim) ?? windowPlays[0]?.actionNumber ?? null;
 
   const shotActions = useMemo(() => new Set(bundle.shots.map((s: BakedShot) => s.actionNumber)), [bundle.shots]);
   const activePlayIsNonShot = activePlayActionNumber !== null && !shotActions.has(activePlayActionNumber);
