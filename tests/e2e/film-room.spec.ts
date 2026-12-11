@@ -414,6 +414,28 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     }
   });
 
+  test("preserves the inferred finding when selecting or stepping through plays", async ({ page }) => {
+    await usePublishedProviders(page, []);
+    const row = page.getByTestId("play-row-688");
+    const link = page.getByTestId("deep-link-url");
+    const expected = "?claim=assist_rate_drop&play=688&range=661-707";
+    await openFilmRoom(page, "?range=661-707");
+    await expect(link).toHaveText(expected);
+    await row.click();
+    await expectSearch(page, { play: "688", claim: "assist_rate_drop" });
+    await expect(link).toHaveText(expected);
+    await expect(row.getByTitle("Cited by a claim")).toBeVisible();
+
+    await openFilmRoom(page, "?range=661-707");
+    await page.getByRole("button", { name: "Next play (j)" }).click();
+    await expect(row).toHaveAttribute("aria-selected", "false");
+    await expect(page.getByTestId("claim-card-assist_rate_drop")).toHaveAttribute("data-active", "true");
+    await page.getByRole("button", { name: "Previous play (k)" }).click();
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    await expect(row.getByTitle("Cited by a claim")).toBeVisible();
+    await expect(link).toHaveText(expected);
+  });
+
   test("renders a fifth deterministic finding and restores its citation from the shared link", async ({ page }) => {
     await useFilmRoomBundle(page, (bundle) => ({
       ...bundle,

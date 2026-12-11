@@ -293,7 +293,7 @@ function FilmRoom({
     updateSearch({ range: rangeParam(next) });
   };
 
-  const onSelectPlay = (actionNumber: number) => selectWithExpansion(actionNumber);
+  const onSelectPlay = (actionNumber: number) => selectWithExpansion(actionNumber, { claim: effectiveClaim });
 
   const onSelectClaim = (findingId: FindingId) => {
     const first = claims.find((c) => c.findingId === findingId)?.exampleActionNumbers[0];
