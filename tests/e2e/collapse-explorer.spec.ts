@@ -1,0 +1,129 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// Game IDs and dates from the committed revision served by Vite in the E2E suite.
+const DEN_NOP = "0022600110";
+const HOU_MIN = "0022600181";
+const ATL_LAL = "0022600203";
+const LAC_MIN = "0022600335";
+const ALL_GAMES = [DEN_NOP, LAC_MIN, HOU_MIN, ATL_LAL];
+
+async function expectGames(page: Page, ids: string[]) {
+  const rows = page.getByTestId(/^game-row-/);
+  await expect(rows).toHaveCount(ids.length);
+  await expect.poll(() => rows.evaluateAll((links) => links.map((link) => link.getAttribute("href"))))
+    .toEqual(ids.map((id) => `/game/${id}`));
+}
+
+test("combines game type, team and inclusive dates in the existing ranked order", async ({ page }) => {
+  await page.goto("/");
+  await expectGames(page, ALL_GAMES);
+
+  const team = page.getByRole("combobox", { name: "Team" });
+  await expect(team.getByRole("option")).toHaveText(["All teams", "ATL", "DEN", "HOU", "LAC", "LAL", "MIN", "NOP"]);
+  await team.selectOption("DEN");
+  await expectGames(page, [DEN_NOP]);
+  await team.selectOption("NOP");
+  await expectGames(page, [DEN_NOP]);
+  await team.selectOption("MIN");
+  await expectGames(page, [LAC_MIN, HOU_MIN]);
+
+  await page.getByRole("button", { name: "Non-Collapse / Control" }).click();
+  const start = page.getByLabel("Start date");
+  const end = page.getByLabel("End date");
+  await start.fill("2026-11-04");
+  await end.fill("2026-12-02");
+  await expectGames(page, [LAC_MIN, HOU_MIN]);
+  await end.fill("2026-12-01");
+  await expectGames(page, [HOU_MIN]);
+  await end.fill("");
+  await expectGames(page, [LAC_MIN, HOU_MIN]);
+  await start.fill("2026-11-05");
+  await expectGames(page, [LAC_MIN]);
+
+  await page.getByRole("button", { name: "Q4 Collapses" }).click();
+  await expectGames(page, []);
+  await expect(page.getByRole("status")).toHaveText("Showing 0 of 4 games");
+  await expect(page.getByRole("heading", { name: "No games match your filters" })).toBeVisible();
+  await page.getByRole("button", { name: "Reset filters" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(team).toHaveValue("");
+  await expect(start).toHaveValue("");
+  await expect(end).toHaveValue("");
+  await expectGames(page, ALL_GAMES);
+});
+
+test("restores shared filters on reload and browser Back from a game", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Q4 Collapses" }).click();
+  await page.getByRole("combobox", { name: "Team" }).selectOption("DEN");
+  await page.getByLabel("End date").fill("2026-10-24");
+  await expectGames(page, [DEN_NOP]);
+  const sharedUrl = page.url();
+  expect(Object.fromEntries(new URL(sharedUrl).searchParams)).toEqual({ filter: "collapse", team: "DEN", to: "2026-10-24" });
+
+  await page.reload();
+  await expectGames(page, [DEN_NOP]);
+  await page.getByTestId(`game-row-${DEN_NOP}`).click();
+  await expect(page.getByTestId("film-room")).toBeVisible();
+  await expect(page).toHaveURL((url) =>
+    url.pathname === `/game/${DEN_NOP}` && ["filter", "team", "from", "to"].every((key) => !url.searchParams.has(key)),
+  );
+  await page.goBack();
+  await expect(page).toHaveURL(sharedUrl);
+  await expectGames(page, [DEN_NOP]);
+  await expect(page.getByRole("button", { name: "Q4 Collapses" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("combobox", { name: "Team" })).toHaveValue("DEN");
+  await expect(page.getByLabel("End date")).toHaveValue("2026-10-24");
+});
+
+test("degrades malformed search values and keeps an unavailable team visible", async ({ page }) => {
+  await page.goto("/?filter=surprise&team=DEN&team=MIN&from=2026-02-30&to=not-a-date");
+  await expectGames(page, ALL_GAMES);
+  await expect(page.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("Start date")).toHaveValue("");
+  await expect(page.getByLabel("End date")).toHaveValue("");
+
+  await page.goto("/?team=bos");
+  await expectGames(page, []);
+  const team = page.getByRole("combobox", { name: "Team" });
+  await expect(team).toHaveValue("BOS");
+  await expect(team.getByRole("option", { name: "BOS (unavailable)" })).toBeAttached();
+  await expect(page.getByRole("heading", { name: "No games match your filters" })).toBeVisible();
+});
+
+test.describe("390px touch layout", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("keeps controls reachable and explains a reversed date range", async ({ page }) => {
+    await page.goto("/");
+    const team = page.getByRole("combobox", { name: "Team" });
+    const start = page.getByLabel("Start date");
+    const end = page.getByLabel("End date");
+    const reset = page.getByRole("button", { name: "Reset filters" });
+    for (const control of [team, start, end, reset]) {
+      await expect(control).toBeInViewport();
+      const bounds = await control.boundingBox();
+      expect(bounds?.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(await page.locator("html").evaluate((root) => root.scrollWidth)).toBe(390);
+
+    await team.focus();
+    await page.keyboard.press("Tab");
+    await expect(start).toBeFocused();
+    await team.selectOption("MIN");
+    await start.fill("2026-12-02");
+    await end.fill("2026-11-04");
+    await expect(start).toHaveAccessibleDescription("Start date must be on or before the end date.");
+    await expect(end).toHaveAttribute("aria-invalid", "true");
+    await expectGames(page, []);
+    await expect(page.getByRole("heading", { name: "No games match your filters" })).toBeInViewport();
+    expect(await page.locator("html").evaluate((root) => root.scrollWidth)).toBe(390);
+
+    await end.fill("2026-12-02");
+    await expect(end).not.toHaveAttribute("aria-invalid");
+    await expectGames(page, [LAC_MIN]);
+    await reset.tap();
+    await expectGames(page, ALL_GAMES);
+  });
+});
