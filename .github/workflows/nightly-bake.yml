@@ -48,6 +48,7 @@ jobs:
           restore-keys: clutchcourt-bake-
 
       - name: Bake
+        id: bake
         env:
           MAX_AI_CALLS: ${{ inputs.max_ai_calls || '50' }}
           NO_AI: ${{ inputs.no_ai && 'true' || 'false' }}
@@ -69,15 +70,51 @@ jobs:
           if [ -n "$ALLOW_REGRESSIONS" ]; then args+=("--allow-regressions=${ALLOW_REGRESSIONS}"); fi
           pnpm bake "${args[@]}"
 
-      - run: pnpm build
+      - name: Build
+        id: build
+        run: pnpm build
 
       - name: Verify dist
         id: verify
         run: node scripts/verify-dist.mjs
 
       - name: Deploy to Cloudflare Workers Static Assets
+        id: deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           REV: ${{ steps.verify.outputs.revision }}
         run: pnpm exec wrangler deploy --message "rev $REV"
+
+      - name: Report nightly update outcome
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          BAKE: ${{ steps.bake.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+          DEPLOY: ${{ steps.deploy.outcome }}
+        run: |
+          {
+            printf '## Nightly bake health\n\n'
+            printf '| Stage | Outcome |\n| --- | --- |\n'
+            printf '| Bake | %s |\n| Build | %s |\n| Verify dist | %s |\n| Deploy | %s |\n\n' \
+              "${BAKE:-not run}" "${BUILD:-not run}" "${VERIFY:-not run}" "${DEPLOY:-not run}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$DEPLOY" != success ]; then
+            message="Nightly update ${JOB_STATUS}; no successful deploy recorded. Inspect the failed or interrupted step and rerun after resolving it. If Bake was skipped, check the setup and cache steps."
+            echo "::warning title=Nightly update incomplete::$message"
+            printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Check published game freshness
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        env:
+          CLUTCHCOURT_SITE_URL: ${{ vars.CLUTCHCOURT_SITE_URL }}
+          CLUTCHCOURT_FRESHNESS_GRACE_DAYS: ${{ vars.CLUTCHCOURT_FRESHNESS_GRACE_DAYS }}
+        run: |
+          if ! pnpm exec tsx scripts/nightly-bake-health.ts; then
+            message='Freshness check could not run. Inspect the check log and the latest game date in the active index.'
+            echo "::warning title=Nightly freshness unavailable::$message"
+            printf '### Game freshness\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+          fi
