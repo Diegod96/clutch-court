@@ -1,0 +1,27 @@
+{
+  "gameId": "0022600265",
+  "gameDate": "2026-11-18",
+  "note": "ATL at OKC. Generic free-throw descriptions require reconciliation. Final scoreboard 112-117.",
+  "license": "CC BY 4.0 — sportsdataverse/hoopR-nba-stats-data via sportsdataverse/sportsdataverse-data",
+  "rowOrder": "ORDER BY file_row_number (upstream physical order)",
+  "releases": {
+    "pbp": {
+      "url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/nba_stats_pbp/nba_play_by_play_2027.parquet",
+      "sourceSha256": "4619de05a300a44d5096a7710599b28728c67049b2986b18522311e1fdf855d9",
+      "rowCount": 478,
+      "orderedRowSha256": "2b906037c378a5c3c0e14250444ad38354b78049a23a7beedaad35cacd2f7691"
+    },
+    "lineups": {
+      "url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/nba_stats_game_lineups/nba_lineups_2027.parquet",
+      "sourceSha256": "9333905302da273e4f150486a603db4e3595fb312d06098e4eba58dab3ec2fd8",
+      "rowCount": 478,
+      "orderedRowSha256": "a4f5b048cb893a91a18fdad8f0349e54149862b34ca0c76e353c40129c4d67b7"
+    },
+    "possessions": {
+      "url": "https://github.com/sportsdataverse/sportsdataverse-data/releases/download/nba_stats_possessions/nba_possessions_2027.parquet",
+      "sourceSha256": "b4d457944a38b3a26a644d65e90750bb663b584039f9cb56ec64f17598e61490",
+      "rowCount": 208,
+      "orderedRowSha256": "db088a1da89b6320ee7bebe6d147d8310e94a78d8878725df36e7c82e90199e8"
+    }
+  }
+}

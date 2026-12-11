@@ -3,7 +3,8 @@
 -- Outputs: game_statuses, folded_plays (ok games only), game_meta (ok games only), roster (ok games only).
 -- Status priority (lower wins): pending > PAIRING_NULL_KEY > PAIRING_NON_CONTIGUOUS > PAIRING_ROW_COUNT_MISMATCH
 --   > PAIRING_MISMATCH > FOLD_ORPHAN_BLANK > LINEUP_SWAP_AMBIGUITY > FOLD_ORPHAN_SECONDARY > FOLD_AMBIGUOUS_PARENT
---   > FOLD_DUPLICATE_SECONDARY > FOLD_DUPLICATE_ACTION > CLOCK_OUT_OF_BOUNDS > POSSESSION_SCORE_MISMATCH.
+--   > FOLD_DUPLICATE_SECONDARY > FOLD_DUPLICATE_ACTION > CLOCK_OUT_OF_BOUNDS
+--   > FREE_THROW_UNRESOLVED > POSSESSION_SCORE_MISMATCH.
 
 -- ---------- 1. Game discovery (3-state: pending first) ----------
 
@@ -243,20 +244,42 @@ GROUP BY game_id;
 CREATE OR REPLACE TEMP TABLE folded_all AS
 WITH base AS (
   SELECT p.*, t.home_team_id, t.away_team_id,
-    COALESCE(p.is_free_throw, false) AND TRIM(COALESCE(p.description, '')) NOT LIKE 'MISS%' AS ft_made,
+    CASE
+      WHEN NOT COALESCE(p.is_free_throw, false) THEN false
+      WHEN regexp_matches(TRIM(p.description), '^MISS([[:space:]]|$)') THEN false
+      WHEN regexp_matches(TRIM(p.description), '[(][1-9][0-9]* PTS[)]$') THEN true
+    END AS explicit_ft_made,
+    LEAD(p.norm_action_type) OVER period_order = 'Rebound'
+      AND LEAD(p.seconds_remaining) OVER period_order = p.seconds_remaining AS same_clock_rebound,
+    CASE WHEN regexp_full_match(TRIM(p.score_home), '[0-9]+') THEN TRY_CAST(p.score_home AS INTEGER) END AS snapshot_home,
+    CASE WHEN regexp_full_match(TRIM(p.score_away), '[0-9]+') THEN TRY_CAST(p.score_away AS INTEGER) END AS snapshot_away,
+    CASE WHEN p.location = 'h' THEN t.home_team_id WHEN p.location = 'v' THEN t.away_team_id END AS scoring_team_id,
     a.steal_person_id, a.block_person_id, a.secondary_description,
     COALESCE(a.lineup_conflict, false) AS lineup_conflict
   FROM paired p
   JOIN game_teams t USING (game_id)
   LEFT JOIN secondary_attach a ON a.game_id = p.game_id AND a.parent_order_index = p.order_index
   WHERE p.game_id IN (SELECT game_id FROM fold_ok_games) AND p.norm_action_type <> ''
+  WINDOW period_order AS (PARTITION BY p.game_id, p.period ORDER BY p.order_index)
+), outcomes AS (
+  SELECT *,
+    COALESCE(explicit_ft_made, CASE
+      WHEN same_clock_rebound AND TRIM(COALESCE(score_home, '')) = '' AND TRIM(COALESCE(score_away, '')) = '' THEN false
+      WHEN NOT COALESCE(same_clock_rebound, false) AND snapshot_home IS NOT NULL AND snapshot_away IS NOT NULL THEN true
+    END) AS ft_made
+  FROM base
+), event_points AS (
+  SELECT *, CASE
+    WHEN COALESCE(is_free_throw, false) THEN CASE WHEN ft_made THEN 1 ELSE 0 END
+    WHEN COALESCE(is_made_shot, false) THEN COALESCE(shot_value, 0)
+    ELSE 0
+  END AS points
+  FROM outcomes
 ), pts AS (
   SELECT *,
-    CASE WHEN COALESCE(is_made_shot, false) AND location = 'h' THEN COALESCE(shot_value, 0)
-         WHEN ft_made AND location = 'h' THEN 1 ELSE 0 END AS row_pts_home,
-    CASE WHEN COALESCE(is_made_shot, false) AND location = 'v' THEN COALESCE(shot_value, 0)
-         WHEN ft_made AND location = 'v' THEN 1 ELSE 0 END AS row_pts_away
-  FROM base
+    CASE WHEN location = 'h' THEN points ELSE 0 END AS row_pts_home,
+    CASE WHEN location = 'v' THEN points ELSE 0 END AS row_pts_away
+  FROM event_points
 ), run AS (
   SELECT *,
     SUM(row_pts_home) OVER w AS post_score_home,
@@ -274,7 +297,50 @@ SELECT *,
        ELSE person_id END AS norm_person_id
 FROM run;
 
--- ---------- 6. Possessions reconciliation (per-team game totals) ----------
+-- ---------- 6. Free throw and possession reconciliation ----------
+
+-- A generic description needs both event and possession evidence. A blank scoreboard alone
+-- cannot prove a miss. A populated scoreboard must account for the point at the attempt,
+-- after allowing for known events since the previous complete snapshot.
+INSERT INTO game_issues
+WITH generic_fts AS (
+  SELECT * FROM folded_all WHERE explicit_ft_made IS NULL
+), score_changes AS (
+  SELECT game_id, order_index,
+    snapshot_home - COALESCE(LAG(snapshot_home) OVER w, 0)
+      = post_score_home - COALESCE(LAG(post_score_home) OVER w, 0)
+    AND snapshot_away - COALESCE(LAG(snapshot_away) OVER w, 0)
+      = post_score_away - COALESCE(LAG(post_score_away) OVER w, 0) AS agrees
+  FROM folded_all
+  WHERE game_id IN (SELECT game_id FROM generic_fts)
+    AND snapshot_home IS NOT NULL AND snapshot_away IS NOT NULL
+  WINDOW w AS (PARTITION BY game_id ORDER BY order_index)
+), ft_possessions AS (
+  SELECT r.*
+  FROM raw_possessions r
+  SEMI JOIN generic_fts f ON r.game_id = f.game_id AND r.period = f.period
+    AND r.offense_team_id = f.scoring_team_id AND f.order_index BETWEEN r.start_order_index AND r.end_order_index
+), checked_possessions AS (
+  SELECT f.game_id, f.action_number,
+    r.points = SUM(f.points) OVER possession AND bool_and(f.ft_made IS NOT NULL) OVER possession AS agrees
+  FROM ft_possessions r
+  JOIN folded_all f ON r.game_id = f.game_id AND r.period = f.period
+    AND r.offense_team_id = f.scoring_team_id AND f.order_index BETWEEN r.start_order_index AND r.end_order_index
+  WINDOW possession AS (PARTITION BY r.filename, r.file_row_number)
+  QUALIFY f.explicit_ft_made IS NULL
+), unresolved AS (
+  SELECT f.game_id, f.order_index, f.action_number
+  FROM generic_fts f
+  LEFT JOIN score_changes s ON s.game_id = f.game_id AND s.order_index = f.order_index
+  LEFT JOIN checked_possessions r ON r.game_id = f.game_id AND r.action_number = f.action_number
+  GROUP BY f.game_id, f.order_index, f.action_number, f.ft_made, f.team_id, f.scoring_team_id, s.agrees
+  HAVING f.ft_made IS NULL OR (f.ft_made AND NOT COALESCE(s.agrees, false))
+    OR (f.team_id > 0 AND f.team_id IS DISTINCT FROM f.scoring_team_id)
+    OR count(r.action_number) <> 1 OR NOT COALESCE(bool_and(r.agrees), false)
+)
+SELECT game_id, 12, 'FREE_THROW_UNRESOLVED',
+  'unresolved free throws at action_number ' || string_agg(CAST(action_number AS VARCHAR), ', ' ORDER BY order_index)
+FROM unresolved GROUP BY game_id;
 
 CREATE OR REPLACE TEMP TABLE game_finals AS
 SELECT f.game_id, t.home_team_id, t.home_tricode, t.away_team_id, t.away_tricode,
@@ -300,7 +366,7 @@ LEFT JOIN raw_possessions r ON r.game_id = f.game_id
 GROUP BY f.game_id;
 
 INSERT INTO game_issues
-SELECT f.game_id, 12, 'POSSESSION_SCORE_MISMATCH',
+SELECT f.game_id, 13, 'POSSESSION_SCORE_MISMATCH',
   'event score ' || CAST(f.final_score_home AS VARCHAR) || '-' || CAST(f.final_score_away AS VARCHAR)
   || ' vs possessions ' || CAST(p.poss_pts_home AS VARCHAR) || '-' || CAST(p.poss_pts_away AS VARCHAR)
 FROM game_finals f JOIN possession_totals p USING (game_id)
