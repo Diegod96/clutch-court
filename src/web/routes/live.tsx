@@ -1,5 +1,5 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
+import { type JSX, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   LiveScoreboardGame,
   LiveScoreboardResponse,
@@ -7,9 +7,10 @@ import type {
   LiveTeam,
   ProvisionalLiveGame,
 } from "../../shared/live.js";
-import type { GameIndex } from "../../shared/schemas.js";
+import type { GameIndexEntry, SeasonBaselines } from "../../shared/schemas.js";
 import { CourtLines, HOOP_X, HOOP_Y } from "../components/HalfCourtSvg.js";
 import { fetchLiveScoreboard, fetchProvisionalGame, fetchRecentGames, LiveApiError } from "../data/liveClient.js";
+import type { RevisionClient } from "../data/revisionClient.js";
 import {
   formatPct,
   formatPeriodLabel,
@@ -27,6 +28,7 @@ import { type LiveSearch, useRevisionClient } from "../router.js";
 const routeApi = getRouteApi("/live");
 
 const AUTO_REFRESH_MS = 30_000;
+const PUBLICATION_REFRESH_MS = 120_000;
 
 type Side = "home" | "away";
 type Split = "all" | "q4" | "clutch";
@@ -65,55 +67,86 @@ function formatTipoff(utc: string): string | null {
 const autoSelect = (games: readonly LiveScoreboardGame[]) =>
   games.find((g) => g.gameStatus === 2) ?? games.find((g) => g.gameStatus === 3) ?? games[0] ?? null;
 
+function useVisiblePolling(enabled: boolean, interval: number, refresh: () => void) {
+  useEffect(() => {
+    if (!enabled) return;
+    const trigger = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    const timer = setInterval(trigger, interval);
+    document.addEventListener("visibilitychange", trigger);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", trigger);
+    };
+  }, [enabled, interval, refresh]);
+}
+
+function useLivePublication(client: RevisionClient, slateMode: NonNullable<LiveSearch["slate"]>) {
+  const subscribe = useCallback((onChange: () => void) => client.subscribe(onChange), [client]);
+  const getIndex = useCallback(() => client.getIndex(), [client]);
+  const index = useSyncExternalStore(subscribe, getIndex);
+  const revision = index?.revision ?? null;
+  const [checkState, setCheckState] = useState<"checking" | { failedRevision: string | null } | null>("checking");
+  const request = useRef<AbortController | null>(null);
+
+  const checkPublication = useCallback((kind: "fresh" | "poll") => {
+    const fresh = kind === "fresh";
+    if (!fresh && request.current) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    if (fresh) setCheckState("checking");
+    const { signal } = controller;
+    void client.loadIndex({ force: true, afterInflight: fresh, signal }).then(
+      () => {
+        if (!signal.aborted) setCheckState(null);
+      },
+      () => {
+        if (!signal.aborted) setCheckState({ failedRevision: client.getActiveRevision() });
+      },
+    ).finally(() => {
+      if (request.current === controller) request.current = null;
+    });
+  }, [client]);
+
+  useEffect(() => () => request.current?.abort(), [client]);
+  useEffect(() => checkPublication("fresh"), [checkPublication, slateMode]);
+
+  const publishedGameIds = useMemo<PublishedGameIds>(() => {
+    if (checkState === "checking") return checkState;
+    if (checkState?.failedRevision === revision) return "unavailable";
+    return index ? new Set(index.games.map((game) => game.gameId)) : "checking";
+  }, [checkState, index, revision]);
+  return { index, publishedGameIds, checkPublication };
+}
+
+function useLeaguePriors(client: RevisionClient, revision: string | null): Priors {
+  const [baselines, setBaselines] = useState<SeasonBaselines | null>(null);
+  useEffect(() => {
+    if (revision === null) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void client.loadBaselines({ signal, recoverSkew: false }).then((data) => {
+      if (!signal.aborted && data.revision === revision && client.getActiveRevision() === revision) setBaselines(data);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [client, revision]);
+  return baselines && baselines.revision === revision ? baselines.leagueZonePriors : LEAGUE_AVG_ZONE_FG;
+}
+
 export function LiveTonightPage(): JSX.Element {
   const search: LiveSearch = routeApi.useSearch();
   const navigate = routeApi.useNavigate();
   const client = useRevisionClient();
   const slateMode = search.slate ?? "today";
   const split: Split = search.split ?? "all";
+  const { index, publishedGameIds, checkPublication } = useLivePublication(client, slateMode);
+  const priors = useLeaguePriors(client, index?.revision ?? null);
 
   const update = useCallback(
     (patch: Partial<LiveSearch>, replace = false) => void navigate({ search: (prev: LiveSearch) => ({ ...prev, ...patch }), replace }),
     [navigate],
-  );
-
-  // League zone priors from the committed season baselines (optional decoration: never moves the revision).
-  const [priors, setPriors] = useState<Priors | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    client
-      .loadBaselines({ signal: controller.signal, recoverSkew: false })
-      .then((b) => {
-        if (!controller.signal.aborted) setPriors(b.leagueZonePriors);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setPriors(null);
-      });
-    return () => controller.abort();
-  }, [client]);
-
-  const [indexTick, setIndexTick] = useState(0);
-  const [filmRoomIndex, setFilmRoomIndex] = useState<GameIndex | IndexStatus>("checking");
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const unsubscribe = client.subscribe(({ index }) => setFilmRoomIndex(index));
-    client.loadIndex({ force: true, signal }).then(
-      ({ index }) => {
-        if (!signal.aborted) setFilmRoomIndex(client.getIndex() ?? index);
-      },
-      () => {
-        if (!signal.aborted) setFilmRoomIndex("unavailable");
-      },
-    );
-    return () => {
-      controller.abort();
-      unsubscribe();
-    };
-  }, [client, indexTick]);
-  const publishedGameIds = useMemo(
-    () => typeof filmRoomIndex === "string" ? filmRoomIndex : new Set(filmRoomIndex.games.map((game) => game.gameId)),
-    [filmRoomIndex],
   );
 
   // ---------- Slate ----------
@@ -179,35 +212,41 @@ export function LiveTonightPage(): JSX.Element {
   }, [slateReady, selectedId, scheduled, gameTick]);
 
   // ---------- Refresh ----------
+  const inspectedGame = gameState.status === "ready" && gameState.gameId === selectedId ? gameState.game : null;
+  const offSlateFinalId = selectedCard === null && inspectedGame?.gameStatus === 3 ? inspectedGame.gameId : null;
+  const finalGameIds = useMemo(() => {
+    const ids = new Set(games.filter((game) => game.gameStatus === 3).map((game) => game.gameId));
+    if (offSlateFinalId) ids.add(offSlateFinalId);
+    return ids;
+  }, [games, offSlateFinalId]);
+  const previousFinals = useRef<{ mode: typeof slateMode; ids: ReadonlySet<string> } | null>(null);
+  useEffect(() => {
+    if (!slateReady) return;
+    const previous = previousFinals.current;
+    previousFinals.current = { mode: slateMode, ids: finalGameIds };
+    if (previous?.mode === slateMode && [...finalGameIds].some((id) => !previous.ids.has(id))) {
+      checkPublication("fresh");
+    }
+  }, [checkPublication, finalGameIds, slateMode, slateReady]);
+
   const refresh = useCallback(() => {
-    setFilmRoomIndex("checking");
-    setIndexTick((n) => n + 1);
+    checkPublication("fresh");
     setSlateTick((n) => n + 1);
     setGameTick((n) => n + 1);
-  }, []);
+  }, [checkPublication]);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const selectedLive =
-    (gameState.status === "ready" && gameState.gameId === selectedId && gameState.game.gameStatus === 2) ||
-    selectedCard?.gameStatus === 2;
+  const selectedLive = selectedCard?.gameStatus !== 3 && inspectedGame?.gameStatus !== 3 &&
+    (selectedCard?.gameStatus === 2 || inspectedGame?.gameStatus === 2);
   const slateLive = games.some((g) => g.gameStatus === 2);
-  const shouldPoll = autoRefresh && (selectedLive || slateLive);
-  useEffect(() => {
-    if (!shouldPoll) return;
-    const trigger = () => {
-      if (document.visibilityState !== "visible") return;
-      setSlateTick((n) => n + 1);
-      if (selectedLive) setGameTick((n) => n + 1);
-    };
-    const timer = setInterval(trigger, AUTO_REFRESH_MS);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") trigger();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [shouldPoll, selectedLive]);
+  const refreshLive = useCallback(() => {
+    setSlateTick((n) => n + 1);
+    if (selectedLive) setGameTick((n) => n + 1);
+  }, [selectedLive]);
+  useVisiblePolling(autoRefresh && (selectedLive || slateLive), AUTO_REFRESH_MS, refreshLive);
+
+  const hasPendingFinals = [...finalGameIds].some((id) => typeof publishedGameIds === "string" || !publishedGameIds.has(id));
+  const recheckPendingFinals = useCallback(() => checkPublication("poll"), [checkPublication]);
+  useVisiblePolling(autoRefresh && hasPendingFinals, PUBLICATION_REFRESH_MS, recheckPendingFinals);
 
   return (
     <div className="flex flex-col gap-4" data-testid="live-tonight">
@@ -254,7 +293,10 @@ export function LiveTonightPage(): JSX.Element {
           >
             Refresh
           </button>
-          <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+          <label
+            className="flex items-center gap-1.5 text-xs text-zinc-400"
+            title="Live scores refresh every 30 seconds. Pending Film Room availability refreshes every two minutes."
+          >
             <input
               type="checkbox"
               data-testid="live-auto-refresh"
@@ -262,7 +304,7 @@ export function LiveTonightPage(): JSX.Element {
               onChange={(e) => setAutoRefresh(e.target.checked)}
               className="accent-amber-400"
             />
-            Auto-refresh (30s)
+            Auto-refresh
           </label>
         </div>
       </header>
@@ -296,10 +338,11 @@ export function LiveTonightPage(): JSX.Element {
             state={gameState}
             selectedId={selectedId}
             card={selectedCard}
+            publishedEntry={selectedCard === null ? index?.games.find((game) => game.gameId === selectedId) : undefined}
             publishedGameIds={publishedGameIds}
             split={split}
             team={search.team}
-            priors={priors ?? LEAGUE_AVG_ZONE_FG}
+            priors={priors}
             onTeam={(team) => update({ team }, true)}
             onSplit={(s) => update({ split: s === "all" ? undefined : s }, true)}
             onRetry={() => setGameTick((n) => n + 1)}
@@ -429,15 +472,17 @@ function FinalGameFilmRoom({
   game,
   publishedGameIds,
 }: {
-  game: LiveScoreboardGame | ProvisionalLiveGame;
+  game: LiveScoreboardGame | ProvisionalLiveGame | GameIndexEntry;
   publishedGameIds: PublishedGameIds;
 }) {
   if (typeof publishedGameIds !== "string" && publishedGameIds.has(game.gameId)) {
+    const away = "awayTeam" in game ? game.awayTeam.teamTricode : game.away.tricode;
+    const home = "homeTeam" in game ? game.homeTeam.teamTricode : game.home.tricode;
     return (
       <Link
         to="/game/$gameId"
         params={{ gameId: game.gameId }}
-        aria-label={`Open Film Room for ${game.awayTeam.teamTricode} at ${game.homeTeam.teamTricode}`}
+        aria-label={`Open Film Room for ${away} at ${home}`}
         data-testid={`live-film-room-link-${game.gameId}`}
         className="block rounded-b-xl px-2.5 py-2 text-xs font-medium text-amber-300 hover:bg-amber-400/10 hover:underline focus-visible:outline-2 focus-visible:outline-sky-400"
       >
@@ -462,6 +507,7 @@ function Inspector(props: {
   state: GameState;
   selectedId: string | null;
   card: LiveScoreboardGame | null;
+  publishedEntry: GameIndexEntry | undefined;
   publishedGameIds: PublishedGameIds;
   split: Split;
   team: Side | undefined;
@@ -470,19 +516,19 @@ function Inspector(props: {
   onSplit: (split: Split) => void;
   onRetry: () => void;
 }) {
-  const { state, selectedId, card } = props;
+  const { state, selectedId, card, publishedEntry, publishedGameIds } = props;
   if (state.status === "idle") return null;
   if (state.status === "loading" || (selectedId !== null && state.gameId !== selectedId)) {
     return <div data-testid="live-inspector-loading" className="card h-64 animate-pulse" role="status" aria-label="Loading game" />;
   }
-  if (state.status === "not_started" && card?.gameStatus !== 3) {
-    const tip = card ? formatTipoff(card.gameTimeUTC) : null;
+  if (state.status === "not_started" && card && card.gameStatus !== 3) {
+    const tip = formatTipoff(card.gameTimeUTC);
     return (
       <div data-testid="live-tipoff-pending" className="card p-5 text-center">
         <h2 className="text-base font-semibold text-zinc-100">Tip-off pending</h2>
         <p className="mt-1 text-sm text-zinc-400">
-          {card ? `${card.awayTeam.teamTricode} @ ${card.homeTeam.teamTricode}` : `Game ${state.gameId}`}
-          {card && card.gameStatus === 1 && card.gameStatusText ? ` · ${card.gameStatusText}` : ""}
+          {card.awayTeam.teamTricode} @ {card.homeTeam.teamTricode}
+          {card.gameStatus === 1 && card.gameStatusText ? ` · ${card.gameStatusText}` : ""}
           {tip ? ` · ${tip}` : ""}
         </p>
         <p className="mt-1 text-xs text-zinc-500">Play-by-play appears here once the game starts.</p>
@@ -493,13 +539,16 @@ function Inspector(props: {
     return (
       <div data-testid="live-inspector-error" role="alert" className="card border-rose-500/40 p-4 text-sm">
         <p className="text-rose-200">Couldn&apos;t load this game from the NBA Live CDN.</p>
-        <button
-          type="button"
-          onClick={props.onRetry}
-          className="mt-2 rounded-md bg-amber-400/15 px-3 py-1 text-xs font-medium text-amber-200 ring-1 ring-amber-400/50"
-        >
-          Retry
-        </button>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={props.onRetry}
+            className="rounded-md bg-amber-400/15 px-3 py-1 text-xs font-medium text-amber-200 ring-1 ring-amber-400/50"
+          >
+            Retry
+          </button>
+          {publishedEntry && <FinalGameFilmRoom game={publishedEntry} publishedGameIds={publishedGameIds} />}
+        </div>
       </div>
     );
   }

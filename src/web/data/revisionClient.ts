@@ -211,9 +211,18 @@ export class RevisionClient {
   }
 
   /** Cached after the first load; `force` re-reads `/manifest.json` and swaps revisions atomically. */
-  loadIndex(options: { force?: boolean; signal?: AbortSignal } = {}): Promise<RevisionSnapshot> {
-    if (options.signal?.aborted) return Promise.reject(abortError(options.signal));
-    if (!options.force && this.snapshot) return Promise.resolve(this.snapshot);
+  loadIndex({ force, afterInflight, signal }: {
+    force?: boolean;
+    /** On a forced load, wait for an older request before starting or joining a fresh read. */
+    afterInflight?: boolean;
+    signal?: AbortSignal;
+  } = {}): Promise<RevisionSnapshot> {
+    if (signal?.aborted) return Promise.reject(abortError(signal));
+    if (!force && this.snapshot) return Promise.resolve(this.snapshot);
+    if (force && afterInflight && this.inflightIndex) {
+      const reload = () => this.loadIndex({ force, signal });
+      return raceSignal(this.inflightIndex, signal).then(reload, reload);
+    }
     if (!this.inflightIndex) {
       const run = async () => {
         const snapshot = await this.fetchSnapshotWithSkewRetry(undefined);
@@ -225,7 +234,7 @@ export class RevisionClient {
       });
       this.inflightIndex = p;
     }
-    return raceSignal(this.inflightIndex, options.signal);
+    return raceSignal(this.inflightIndex, signal);
   }
 
   /**
