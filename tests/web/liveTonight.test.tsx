@@ -11,6 +11,7 @@ import {
   normalizeScoreboard,
   type ProvisionalLiveGame,
 } from "../../src/shared/live.js";
+import { GameIndexSchema, ManifestSchema } from "../../src/shared/schemas.js";
 import { fetchLiveScoreboard, fetchProvisionalGame, LiveApiError } from "../../src/web/data/liveClient.js";
 import { RevisionClient } from "../../src/web/data/revisionClient.js";
 import { formatPct } from "../../src/web/data/templates.js";
@@ -27,6 +28,8 @@ const BOX = readJson(`fixtures/live/boxscore-${DEN_NOP}.json`);
 const SCOREBOARD = normalizeScoreboard(readJson("fixtures/live/scoreboard.json"), FETCHED_AT);
 const RECENT = extractRecentScheduleGames(readJson("fixtures/live/recent-schedule.json"), 2, FETCHED_AT);
 const EXPECTED: ProvisionalLiveGame = buildProvisionalGameAnalysis(PBP, BOX);
+const MANIFEST = ManifestSchema.parse(readJson("public/manifest.json"));
+const INDEX = GameIndexSchema.parse(readJson(`public/revisions/${MANIFEST.revision}/index.json`));
 
 // ---------- fetch mocks ----------
 
@@ -121,7 +124,7 @@ async function renderLive(path: string, routes: Routes = defaultRoutes()) {
   const router: AppRouter = createAppRouter(client, createMemoryHistory({ initialEntries: [path] }));
   const el = await mount(<RouterProvider router={router} />);
   await until(() => byTestId(el, "live-tonight") !== null, `${path} to render`);
-  return { el, router, calls };
+  return { el, router, calls, client };
 }
 
 const liveSearch = (router: AppRouter) =>
@@ -227,6 +230,84 @@ describe("LiveTonightPage (committed fixtures)", () => {
     expect(byTestId(el, "live-shot-chart")?.textContent).toContain(`${denClutchShots.length} FGA`);
   });
 
+  it("links only final games in the current published index and follows revision changes", async () => {
+    const revision = "live-room-next";
+    const unpublished = RECENT.games[0]!;
+    const live = SCOREBOARD.games.find((game) => game.gameStatus === 2)!;
+    const entry = INDEX.games.find((game) => game.gameId === DEN_NOP)!;
+    let activeManifest = MANIFEST;
+    const { el, client } = await renderLive("/live", {
+      ...defaultRoutes(),
+      "/api/live/scoreboard": { status: 200, body: { ...SCOREBOARD, games: [...SCOREBOARD.games, unpublished] } },
+      "/manifest.json": () => ({ status: 200, body: activeManifest }),
+      [`/revisions/${MANIFEST.revision}/index.json`]: {
+        status: 200,
+        body: { ...INDEX, games: [...INDEX.games, { ...entry, gameId: live.gameId }] },
+      },
+      [`/revisions/${revision}/index.json`]: {
+        status: 200,
+        body: { ...INDEX, revision, games: [{ ...entry, gameId: unpublished.gameId }] },
+      },
+    });
+    const link = (id: string) => byTestId(el, `live-film-room-link-${id}`);
+    const status = (id: string) => byTestId(el, `live-film-room-status-${id}`)?.textContent;
+    await until(() => link(DEN_NOP) !== null, "published Film Room link");
+    expect(link(DEN_NOP)?.getAttribute("href")).toBe(`/game/${DEN_NOP}`);
+    expect(link(unpublished.gameId)).toBeNull();
+    expect(status(unpublished.gameId)).toBe("Film Room pending publication");
+    expect(link(live.gameId)).toBeNull();
+    expect(status(live.gameId)).toBeUndefined();
+    expect(status("0022600120")).toBeUndefined();
+
+    activeManifest = { ...MANIFEST, revision, previousRevision: MANIFEST.revision };
+    await act(async () => {
+      await client.loadIndex({ force: true });
+    });
+    expect(link(unpublished.gameId)?.getAttribute("href")).toBe(`/game/${unpublished.gameId}`);
+    expect(link(DEN_NOP)).toBeNull();
+    expect(status(DEN_NOP)).toBe("Film Room pending publication");
+  });
+
+  it("keeps provisional analysis usable when index refresh fails and rechecks on retry", async () => {
+    let indexUnavailable = false;
+    const { el, calls } = await renderLive(`/live?game=${DEN_NOP}`, {
+      ...defaultRoutes(),
+      [`/revisions/${MANIFEST.revision}/index.json`]: () =>
+        indexUnavailable ? { status: 503, body: { error: "unavailable" } } : { status: 200, body: INDEX },
+    });
+    const linkId = `live-film-room-link-${DEN_NOP}`;
+    const statusId = `live-film-room-status-${DEN_NOP}`;
+    await until(() => byTestId(el, linkId) !== null && byTestId(el, "live-inspector") !== null, "final game loaded");
+    const before = calls.length;
+
+    indexUnavailable = true;
+    await click(byTestId(el, "live-refresh"));
+    await until(() => byTestId(el, statusId)?.textContent === "Film Room status unavailable", "unavailable index");
+    expect(byTestId(el, linkId)).toBeNull();
+    expect(byTestId(el, "live-inspector")).not.toBeNull();
+    expect(byTestId(el, "live-error")).toBeNull();
+    expect(calls.slice(before)).toEqual(expect.arrayContaining(["/manifest.json", "/api/live/scoreboard", `/api/live/game/${DEN_NOP}`]));
+
+    indexUnavailable = false;
+    await click(byTestId(el, "live-refresh"));
+    await until(() => byTestId(el, linkId) !== null, "Film Room link after retry");
+    expect(byTestId(el, statusId)).toBeNull();
+  });
+
+  it("links a published final opened by a deep link when its game is outside the current slate", async () => {
+    const { el } = await renderLive(`/live?game=${DEN_NOP}`, {
+      ...defaultRoutes(),
+      "/api/live/scoreboard": {
+        status: 200,
+        body: { ...SCOREBOARD, games: SCOREBOARD.games.filter((game) => game.gameId !== DEN_NOP) },
+      },
+    });
+    const linkId = `live-film-room-link-${DEN_NOP}`;
+    await until(() => byTestId(el, linkId) !== null, "off-slate Film Room link");
+    expect(byTestId(el, `live-game-card-${DEN_NOP}`)).toBeNull();
+    expect(byTestId(el, linkId)?.getAttribute("href")).toBe(`/game/${DEN_NOP}`);
+  });
+
   it("falls back to recent games with an off-day banner when today's scoreboard is empty", async () => {
     const { el, calls } = await renderLive("/live", {
       ...defaultRoutes(),
@@ -236,6 +317,8 @@ describe("LiveTonightPage (committed fixtures)", () => {
     expect(byTestId(el, "live-offday-banner")?.textContent).toContain("No NBA games scheduled today");
     expect(byTestId(el, "live-offday-banner")?.textContent).toContain("showing recent final games");
     for (const g of RECENT.games) expect(byTestId(el, `live-game-card-${g.gameId}`), g.gameId).not.toBeNull();
+    await until(() => byTestId(el, "live-inspector-error") !== null, "final game with unavailable play-by-play");
+    expect(byTestId(el, "live-tipoff-pending")).toBeNull();
     expect(calls).toContain("/api/live/recent");
   });
 

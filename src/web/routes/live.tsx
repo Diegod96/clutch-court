@@ -7,6 +7,7 @@ import type {
   LiveTeam,
   ProvisionalLiveGame,
 } from "../../shared/live.js";
+import type { GameIndex } from "../../shared/schemas.js";
 import { CourtLines, HOOP_X, HOOP_Y } from "../components/HalfCourtSvg.js";
 import { fetchLiveScoreboard, fetchProvisionalGame, fetchRecentGames, LiveApiError } from "../data/liveClient.js";
 import {
@@ -30,6 +31,8 @@ const AUTO_REFRESH_MS = 30_000;
 type Side = "home" | "away";
 type Split = "all" | "q4" | "clutch";
 type Priors = Record<HalfCourtZone, number>;
+type IndexStatus = "checking" | "unavailable";
+type PublishedGameIds = ReadonlySet<string> | IndexStatus;
 
 type SlateState =
   | { status: "loading" }
@@ -88,6 +91,30 @@ export function LiveTonightPage(): JSX.Element {
       });
     return () => controller.abort();
   }, [client]);
+
+  const [indexTick, setIndexTick] = useState(0);
+  const [filmRoomIndex, setFilmRoomIndex] = useState<GameIndex | IndexStatus>("checking");
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const unsubscribe = client.subscribe(({ index }) => setFilmRoomIndex(index));
+    client.loadIndex({ force: true, signal }).then(
+      ({ index }) => {
+        if (!signal.aborted) setFilmRoomIndex(client.getIndex() ?? index);
+      },
+      () => {
+        if (!signal.aborted) setFilmRoomIndex("unavailable");
+      },
+    );
+    return () => {
+      controller.abort();
+      unsubscribe();
+    };
+  }, [client, indexTick]);
+  const publishedGameIds = useMemo(
+    () => typeof filmRoomIndex === "string" ? filmRoomIndex : new Set(filmRoomIndex.games.map((game) => game.gameId)),
+    [filmRoomIndex],
+  );
 
   // ---------- Slate ----------
   const [slateTick, setSlateTick] = useState(0);
@@ -153,6 +180,8 @@ export function LiveTonightPage(): JSX.Element {
 
   // ---------- Refresh ----------
   const refresh = useCallback(() => {
+    setFilmRoomIndex("checking");
+    setIndexTick((n) => n + 1);
     setSlateTick((n) => n + 1);
     setGameTick((n) => n + 1);
   }, []);
@@ -256,12 +285,18 @@ export function LiveTonightPage(): JSX.Element {
               No live or recent games are available right now.
             </div>
           ) : (
-            <Scoreboard games={games} selectedId={selectedId} onSelect={(id) => update({ game: id, team: undefined })} />
+            <Scoreboard
+              games={games}
+              publishedGameIds={publishedGameIds}
+              selectedId={selectedId}
+              onSelect={(id) => update({ game: id, team: undefined })}
+            />
           )}
           <Inspector
             state={gameState}
             selectedId={selectedId}
             card={selectedCard}
+            publishedGameIds={publishedGameIds}
             split={split}
             team={search.team}
             priors={priors ?? LEAGUE_AVG_ZONE_FG}
@@ -334,10 +369,12 @@ function StatusBadge({ status }: { status: LiveScoreboardGame["gameStatus"] }) {
 
 function Scoreboard({
   games,
+  publishedGameIds,
   selectedId,
   onSelect,
 }: {
   games: readonly LiveScoreboardGame[];
+  publishedGameIds: PublishedGameIds;
   selectedId: string | null;
   onSelect: (gameId: string) => void;
 }) {
@@ -346,38 +383,76 @@ function Scoreboard({
       {games.map((g) => {
         const active = g.gameId === selectedId;
         return (
-          <button
+          <div
             key={g.gameId}
-            type="button"
-            data-testid={`live-game-card-${g.gameId}`}
-            aria-pressed={active}
-            onClick={() => onSelect(g.gameId)}
-            className={`card min-w-0 px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
+            className={`card flex min-w-0 flex-col transition-colors ${
               active ? "border-amber-400/70 bg-amber-400/5" : "hover:border-zinc-600"
             }`}
           >
-            <div className="flex items-center justify-between gap-1">
-              <StatusBadge status={g.gameStatus} />
-              <span className="truncate text-[10px] text-zinc-500">{g.gameStatus === 3 ? g.gameDate : g.gameStatusText}</span>
-            </div>
-            <div className="mt-1.5 flex flex-col gap-0.5 font-mono text-sm tabular-nums">
-              {[g.awayTeam, g.homeTeam].map((t, i) => (
-                <div key={t.teamId} className="flex items-baseline justify-between gap-2">
-                  <span className="text-zinc-200">
-                    {i === 1 && <span className="mr-0.5 text-zinc-500">@</span>}
-                    {t.teamTricode}
+            <button
+              type="button"
+              data-testid={`live-game-card-${g.gameId}`}
+              aria-pressed={active}
+              onClick={() => onSelect(g.gameId)}
+              className="flex grow flex-col rounded-xl px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:outline-sky-400"
+            >
+              <span className="flex items-center justify-between gap-1">
+                <StatusBadge status={g.gameStatus} />
+                <span className="truncate text-[10px] text-zinc-500">{g.gameStatus === 3 ? g.gameDate : g.gameStatusText}</span>
+              </span>
+              <span className="mt-1.5 flex flex-col gap-0.5 font-mono text-sm tabular-nums">
+                {[g.awayTeam, g.homeTeam].map((t, i) => (
+                  <span key={t.teamId} className="flex items-baseline justify-between gap-2">
+                    <span className="text-zinc-200">
+                      {i === 1 && <span className="mr-0.5 text-zinc-500">@</span>}
+                      {t.teamTricode}
+                    </span>
+                    <span className="text-zinc-50">{g.gameStatus === 1 ? "" : t.score}</span>
                   </span>
-                  <span className="text-zinc-50">{g.gameStatus === 1 ? "" : t.score}</span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </span>
+              {g.gameStatus === 3 && <span className="mt-1 block truncate text-[10px] text-zinc-500">{g.gameStatusText}</span>}
+            </button>
             {g.gameStatus === 3 && (
-              <div className="mt-1 truncate text-[10px] text-zinc-500">{g.gameStatusText}</div>
+              <div className="grid min-h-12 border-t border-zinc-800 sm:min-h-0">
+                <FinalGameFilmRoom game={g} publishedGameIds={publishedGameIds} />
+              </div>
             )}
-          </button>
+          </div>
         );
       })}
     </div>
+  );
+}
+
+function FinalGameFilmRoom({
+  game,
+  publishedGameIds,
+}: {
+  game: LiveScoreboardGame | ProvisionalLiveGame;
+  publishedGameIds: PublishedGameIds;
+}) {
+  if (typeof publishedGameIds !== "string" && publishedGameIds.has(game.gameId)) {
+    return (
+      <Link
+        to="/game/$gameId"
+        params={{ gameId: game.gameId }}
+        aria-label={`Open Film Room for ${game.awayTeam.teamTricode} at ${game.homeTeam.teamTricode}`}
+        data-testid={`live-film-room-link-${game.gameId}`}
+        className="block rounded-b-xl px-2.5 py-2 text-xs font-medium text-amber-300 hover:bg-amber-400/10 hover:underline focus-visible:outline-2 focus-visible:outline-sky-400"
+      >
+        Open Film Room
+      </Link>
+    );
+  }
+  return (
+    <p data-testid={`live-film-room-status-${game.gameId}`} className="px-2.5 py-2 text-xs text-zinc-400">
+      {publishedGameIds === "checking"
+        ? "Checking Film Room…"
+        : publishedGameIds === "unavailable"
+          ? "Film Room status unavailable"
+          : "Film Room pending publication"}
+    </p>
   );
 }
 
@@ -387,6 +462,7 @@ function Inspector(props: {
   state: GameState;
   selectedId: string | null;
   card: LiveScoreboardGame | null;
+  publishedGameIds: PublishedGameIds;
   split: Split;
   team: Side | undefined;
   priors: Priors;
@@ -399,7 +475,7 @@ function Inspector(props: {
   if (state.status === "loading" || (selectedId !== null && state.gameId !== selectedId)) {
     return <div data-testid="live-inspector-loading" className="card h-64 animate-pulse" role="status" aria-label="Loading game" />;
   }
-  if (state.status === "not_started") {
+  if (state.status === "not_started" && card?.gameStatus !== 3) {
     const tip = card ? formatTipoff(card.gameTimeUTC) : null;
     return (
       <div data-testid="live-tipoff-pending" className="card p-5 text-center">
@@ -413,7 +489,7 @@ function Inspector(props: {
       </div>
     );
   }
-  if (state.status === "error") {
+  if (state.status === "error" || state.status === "not_started") {
     return (
       <div data-testid="live-inspector-error" role="alert" className="card border-rose-500/40 p-4 text-sm">
         <p className="text-rose-200">Couldn&apos;t load this game from the NBA Live CDN.</p>
@@ -427,7 +503,16 @@ function Inspector(props: {
       </div>
     );
   }
-  return <GameInspector {...props} game={state.game} />;
+  return (
+    <>
+      {card === null && state.game.gameStatus === 3 && (
+        <div className="card">
+          <FinalGameFilmRoom game={state.game} publishedGameIds={props.publishedGameIds} />
+        </div>
+      )}
+      <GameInspector {...props} game={state.game} />
+    </>
+  );
 }
 
 function GameInspector({
@@ -542,11 +627,7 @@ function CollapseBanner({ game }: { game: ProvisionalLiveGame }) {
         <span className="mr-1.5 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-200 ring-1 ring-rose-400/40">
           Provisional collapse
         </span>
-        {peak} and lost · <span className="font-mono">{c.swingMargin}</span>-point swing ·{" "}
-        <Link to="/" className="text-amber-300 underline underline-offset-2 hover:text-amber-200">
-          Check the Collapse Explorer
-        </Link>{" "}
-        after the nightly AI Film Room bake.
+        {peak} and lost · <span className="font-mono">{c.swingMargin}</span>-point swing
       </div>
     );
   }

@@ -65,6 +65,43 @@ async function mockLiveApi(page: Page, mocks: LiveMocks = {}): Promise<string[]>
 }
 
 test.describe("Live Tonight (/live)", () => {
+  test("opens the matching Film Room and keeps final game controls inside their cards on a narrow screen", async ({ page }) => {
+    const published = SCOREBOARD.games.find((game) => game.gameId === DEN_NOP)!;
+    const unpublished = RECENT.games[0]!;
+    await page.setViewportSize({ width: 320, height: 720 });
+    const calls = await mockLiveApi(page, {
+      scoreboard: { status: 200, body: { ...SCOREBOARD, games: [published, unpublished] } },
+    });
+    await page.goto("/live");
+
+    const inspect = page.getByTestId(`live-game-card-${DEN_NOP}`);
+    const link = page.getByRole("link", { name: "Open Film Room for NOP at DEN" });
+    const pending = page.getByTestId(`live-film-room-status-${unpublished.gameId}`);
+    await expect(link).toHaveAttribute("href", `/game/${DEN_NOP}`);
+    await expect(pending).toHaveText("Film Room pending publication");
+    await expect(page.getByTestId("live-inspector")).toBeVisible();
+    await expect(inspect).toHaveAttribute("aria-pressed", "true");
+    for (const control of [link, pending]) {
+      expect(await control.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      const bounds = (await control.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
+    }
+    expect(await link.evaluate((el) => el.closest("button"))).toBeNull();
+    const linkBounds = (await link.boundingBox())!;
+    const pendingBounds = (await pending.boundingBox())!;
+    expect(Math.abs(linkBounds.y - pendingBounds.y)).toBeLessThanOrEqual(2);
+    expect(linkBounds.height).toBeGreaterThanOrEqual(44);
+
+    await inspect.focus();
+    await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL((url) => url.pathname === `/game/${DEN_NOP}`);
+    await expect(page.getByTestId("film-room")).toBeVisible();
+    expect(calls.filter((c) => c.startsWith("BLOCKED"))).toEqual([]);
+  });
+
   test("header nav → select 0022600110 → collapse banner, timeline, shot chart, split/team switches, deep link", async ({ page }) => {
     const calls = await mockLiveApi(page);
     await page.goto("/");
