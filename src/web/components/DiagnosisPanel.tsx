@@ -1,11 +1,12 @@
 import { Tabs } from "@base-ui/react/tabs";
 import type { JSX } from "react";
-import type { FindingId, GameBundle, Provider, PublishedDiagnosis } from "../../shared/schemas.js";
+import type { FindingId, GameBundle, Provider, PublishedClaim } from "../../shared/schemas.js";
+import type { getDiagnosisView } from "../data/diagnosis.js";
 import { getCollapseScopeLabel, getFallbackReasonLabel, renderClaimFromDossier } from "../data/templates.js";
 
 export interface DiagnosisPanelProps {
   bundle: GameBundle;
-  provider: Provider;
+  view: ReturnType<typeof getDiagnosisView>;
   activeClaim: FindingId | undefined;
   activePlayActionNumber: number | null;
   brushDiffersFromScope: boolean;
@@ -16,19 +17,17 @@ export interface DiagnosisPanelProps {
   onResetToScope: () => void;
 }
 
-const PROVIDERS: readonly { value: Provider; label: string }[] = [
-  { value: "anthropic", label: "Claude" },
-  { value: "openai", label: "GPT" },
-];
-
-const isProvider = (v: unknown): v is Provider => v === "anthropic" || v === "openai";
+const PROVIDER_LABELS: Record<Provider, string> = {
+  anthropic: "Claude",
+  openai: "GPT",
+};
 
 function InsufficientEvidence(): JSX.Element {
   return (
     <div data-testid="insufficient-evidence-card" className="rounded-md border border-zinc-700 bg-zinc-950 p-3">
       <p className="text-sm font-semibold text-zinc-100">Insufficient Evidence</p>
       <p className="mt-1 text-xs text-zinc-400">
-        No deterministic collapse finding crossed its threshold, so no diagnosis was generated.
+        No collapse finding met its evidence threshold.
       </p>
       <p className="mt-2 font-mono text-[11px] text-zinc-500">0 triggered collapse findings · 0 LLM calls</p>
     </div>
@@ -37,7 +36,8 @@ function InsufficientEvidence(): JSX.Element {
 
 interface ClaimListProps {
   bundle: GameBundle;
-  diagnosis: Extract<PublishedDiagnosis, { status: "diagnosed" }>;
+  claims: readonly PublishedClaim[];
+  showTemplateBadges: boolean;
   activeClaim: FindingId | undefined;
   activePlayActionNumber: number | null;
   onSelectClaim: (findingId: FindingId) => void;
@@ -45,10 +45,10 @@ interface ClaimListProps {
 }
 
 function ClaimList(props: ClaimListProps): JSX.Element {
-  const { bundle, diagnosis, activeClaim, activePlayActionNumber, onSelectClaim, onSelectCitation } = props;
+  const { bundle, claims, showTemplateBadges, activeClaim, activePlayActionNumber, onSelectClaim, onSelectCitation } = props;
   return (
     <ol className="flex flex-col gap-2">
-      {diagnosis.claims.map((claim, i) => {
+      {claims.map((claim, i) => {
         const rendered = renderClaimFromDossier(claim, bundle.dossier, bundle);
         if (!rendered) return null;
         const isActive = claim.findingId === activeClaim;
@@ -79,13 +79,15 @@ function ClaimList(props: ClaimListProps): JSX.Element {
                 {i + 1}
               </span>
               <span className="text-sm font-semibold text-zinc-100">{rendered.title}</span>
-              <span className="ml-auto rounded border border-zinc-700 px-1.5 text-[10px] uppercase tracking-wide text-zinc-400">
-                {rendered.templateBadge}
-              </span>
+              {showTemplateBadges && (
+                <span className="ml-auto rounded border border-zinc-700 px-1.5 text-[10px] uppercase tracking-wide text-zinc-400">
+                  {rendered.templateBadge}
+                </span>
+              )}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               <span
-                title="Computed deterministically server-side; identical across providers"
+                title="Metric computed deterministically in the bake"
                 className="rounded bg-sky-500/15 px-1.5 text-[10px] font-bold tracking-wider text-sky-400"
               >
                 SERVER
@@ -126,27 +128,10 @@ function ClaimList(props: ClaimListProps): JSX.Element {
   );
 }
 
-function DiagnosisUnavailable({ providerLabel, findingCount }: { providerLabel: string; findingCount: number }): JSX.Element {
-  return (
-    <div
-      data-testid="diagnosis-unavailable"
-      className="rounded-md border border-dashed border-amber-500/40 bg-zinc-950/60 p-4 text-xs"
-    >
-      <p className="font-semibold text-zinc-100">{`Diagnosis unavailable for ${providerLabel}`}</p>
-      <p className="mt-1 text-zinc-400">
-        {`${findingCount} deterministic ${findingCount === 1 ? "finding exists" : "findings exist"} in the Collapse Dossier, but no AI summary was published for this provider (for example, during a --no-ai bake).`}
-      </p>
-      <p className="mt-2 font-mono text-[11px] text-amber-400/90">
-        {`${findingCount} dossier ${findingCount === 1 ? "finding" : "findings"} · no ${providerLabel} diagnosis`}
-      </p>
-    </div>
-  );
-}
-
 export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
   const {
     bundle,
-    provider,
+    view: { diagnoses, activeDiagnosis, claims },
     activeClaim,
     activePlayActionNumber,
     brushDiffersFromScope,
@@ -156,30 +141,36 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
     onSelectCitation,
     onResetToScope,
   } = props;
-  const activeDiagnosis = bundle.diagnoses.find((d) => d.provider === provider);
   const fallbackLabel = activeDiagnosis ? getFallbackReasonLabel(activeDiagnosis.fallbackReason) : null;
+  const showTabs = diagnoses.length > 1;
+  const claimListProps = { bundle, activeClaim, activePlayActionNumber, onSelectClaim, onSelectCitation };
 
   return (
     <section className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-900 p-3">
       <Tabs.Root
-        value={provider}
+        value={activeDiagnosis?.provider ?? ""}
         onValueChange={(value) => {
-          if (isProvider(value) && value !== provider) onProviderChange(value);
+          const next = diagnoses.find((diagnosis) => diagnosis.provider === value);
+          if (next && next.provider !== activeDiagnosis?.provider) onProviderChange(next.provider);
         }}
       >
         <header className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-zinc-100">AI Collapse Diagnostician</h3>
-          <Tabs.List aria-label="Diagnosis provider" className="flex rounded-md border border-zinc-700 bg-zinc-950 p-0.5">
-            {PROVIDERS.map((p) => (
-              <Tabs.Tab
-                key={p.value}
-                value={p.value}
-                className="rounded px-2.5 py-0.5 text-xs font-medium text-zinc-400 outline-none hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-sky-400 data-[active]:bg-zinc-800 data-[active]:text-zinc-100 aria-selected:bg-zinc-800 aria-selected:text-zinc-100"
-              >
-                {p.label}
-              </Tabs.Tab>
-            ))}
-          </Tabs.List>
+          <h3 className="text-sm font-semibold text-zinc-100">
+            {activeDiagnosis ? "Collapse Diagnosis" : "Deterministic Collapse Findings"}
+          </h3>
+          {showTabs && (
+            <Tabs.List aria-label="Diagnosis provider" className="flex rounded-md border border-zinc-700 bg-zinc-950 p-0.5">
+              {diagnoses.map(({ provider }) => (
+                <Tabs.Tab
+                  key={provider}
+                  value={provider}
+                  className="rounded px-2.5 py-0.5 text-xs font-medium text-zinc-400 outline-none hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-sky-400 data-[active]:bg-zinc-800 data-[active]:text-zinc-100 aria-selected:bg-zinc-800 aria-selected:text-zinc-100"
+                >
+                  {PROVIDER_LABELS[provider]}
+                </Tabs.Tab>
+              ))}
+            </Tabs.List>
+          )}
         </header>
 
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -195,7 +186,7 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
               data-testid="fallback-badge"
               className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-400"
             >
-              {fallbackLabel}
+              {activeDiagnosis && !showTabs ? `${PROVIDER_LABELS[activeDiagnosis.provider]} · ${fallbackLabel}` : fallbackLabel}
             </span>
           )}
         </div>
@@ -223,40 +214,39 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
           </div>
         )}
 
-        {PROVIDERS.map((p) => {
-          const diagnosis = bundle.diagnoses.find((d) => d.provider === p.value);
-          return (
-            <Tabs.Panel key={p.value} value={p.value} className="mt-2 outline-none">
-              {diagnosis ? (
-                diagnosis.status === "insufficient_evidence" ? (
-                  <InsufficientEvidence />
-                ) : (
-                  <ClaimList
-                    bundle={bundle}
-                    diagnosis={diagnosis}
-                    activeClaim={activeClaim}
-                    activePlayActionNumber={activePlayActionNumber}
-                    onSelectClaim={onSelectClaim}
-                    onSelectCitation={onSelectCitation}
-                  />
-                )
-              ) : bundle.dossier.findings.length === 0 ? (
-                <InsufficientEvidence />
-              ) : (
-                <DiagnosisUnavailable providerLabel={p.label} findingCount={bundle.dossier.findings.length} />
-              )}
+        {showTabs ? (
+          diagnoses.map(({ provider, claims, fallbackReason }) => (
+            <Tabs.Panel key={provider} value={provider} className="mt-2 outline-none">
+              <ClaimList {...claimListProps} claims={claims} showTemplateBadges={fallbackReason === null} />
             </Tabs.Panel>
-          );
-        })}
+          ))
+        ) : (
+          <div className="mt-2">
+            {claims.length > 0 ? (
+              <>
+                {!activeDiagnosis && <p className="mb-2 text-xs text-zinc-400">No AI diagnosis was published for this game.</p>}
+                <ClaimList {...claimListProps} claims={claims} showTemplateBadges={activeDiagnosis?.fallbackReason === null} />
+              </>
+            ) : (
+              <InsufficientEvidence />
+            )}
+          </div>
+        )}
       </Tabs.Root>
 
-      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-2 text-[11px] text-zinc-400">
-        <span>
-          <span className="font-bold text-emerald-400">✓</span>
-          {" 100% actionNumber citations verified against Collapse Dossier · 0 LLM math"}
-        </span>
-        <span className="font-mono text-zinc-500">{activeDiagnosis?.modelId ?? "—"}</span>
-      </footer>
+      {claims.length > 0 && (
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-2 text-[11px] text-zinc-400">
+          <span>
+            <span className="font-bold text-emerald-400">✓</span>
+            {" Play citations verified against the Collapse Dossier"}
+          </span>
+          {activeDiagnosis?.fallbackReason === null && (
+            <span className="font-mono text-zinc-500">
+              {`AI selection · ${PROVIDER_LABELS[activeDiagnosis.provider]} · ${activeDiagnosis.modelId}`}
+            </span>
+          )}
+        </footer>
+      )}
     </section>
   );
 }

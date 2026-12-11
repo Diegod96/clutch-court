@@ -435,7 +435,25 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
   });
 });
 
-describe("built-in AI diagnostician (offline dual-provider runners)", { timeout: BAKE_TIMEOUT }, () => {
+describe("built-in AI diagnostician (offline runners)", { timeout: BAKE_TIMEOUT }, () => {
+  it.each([
+    { providers: [], noAi: false, expected: [] },
+    { providers: ["openai"], noAi: false, expected: ["openai"] },
+    { providers: ["anthropic", "openai"], noAi: true, expected: [] },
+  ] as const)("honors configured runners and --no-ai (%#)", async ({ providers, noAi, expected }) => {
+    const out = await makeTempDir();
+    const aiCachePath = join(await makeTempDir(), "diagnoses.json");
+    const runners = providers.map(dossierRunner);
+    const r = await bake(out, [FLAGSHIP, CONTROL], { noAi, aiRunners: runners, aiCachePath });
+    const flagship = await gameBundle(out, r.revision, "0022600110");
+
+    expect(flagship.dossier.findings.length).toBeGreaterThan(0);
+    expect(flagship.diagnoses.map((diagnosis) => diagnosis.provider)).toEqual(expected);
+    expect(r.aiCallsUsed).toBe(expected.length);
+    expect(runners.map((runner) => runner.calls)).toEqual(providers.map(() => noAi ? 0 : 1));
+    expect(existsSync(aiCachePath)).toBe(expected.length > 0);
+  });
+
   it("diagnoses collapse games once per provider and spends nothing on games without findings", async () => {
     const out = await makeTempDir();
     const aiCachePath = join(await makeTempDir(), "diagnoses.json");

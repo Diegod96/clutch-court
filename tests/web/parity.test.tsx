@@ -15,6 +15,7 @@ import { defaultWindowForGame, sliceWindowPlays } from "../../src/shared/window.
 import { DiagnosisPanel } from "../../src/web/components/DiagnosisPanel.js";
 import { HalfCourtSvg } from "../../src/web/components/HalfCourtSvg.js";
 import { ShotDietSlope } from "../../src/web/components/ShotDietSlope.js";
+import { getDiagnosisView } from "../../src/web/data/diagnosis.js";
 import { RevisionClient } from "../../src/web/data/revisionClient.js";
 import { HALF_COURT_ZONES, renderClaimFromDossier, summarizeShots } from "../../src/web/data/templates.js";
 import { createAppRouter } from "../../src/web/router.js";
@@ -304,7 +305,7 @@ describe("DiagnosisPanel", () => {
 
   it("switches between Claude and GPT tabs via onProviderChange", async () => {
     const onProviderChange = vi.fn();
-    const el = await mount(<DiagnosisPanel {...baseProps} bundle={bundle} provider="anthropic" onProviderChange={onProviderChange} />);
+    const el = await mount(<DiagnosisPanel {...baseProps} bundle={bundle} view={getDiagnosisView(bundle, "anthropic")} onProviderChange={onProviderChange} />);
 
     expect(tab(el, "Claude")?.getAttribute("aria-selected")).toBe("true");
     expect(tab(el, "GPT")?.getAttribute("aria-selected")).toBe("false");
@@ -318,7 +319,7 @@ describe("DiagnosisPanel", () => {
     expect(onProviderChange).toHaveBeenCalledExactlyOnceWith("openai");
 
     await act(async () => {
-      mounted?.root.render(<DiagnosisPanel {...baseProps} bundle={bundle} provider="openai" onProviderChange={onProviderChange} />);
+      mounted?.root.render(<DiagnosisPanel {...baseProps} bundle={bundle} view={getDiagnosisView(bundle, "openai")} onProviderChange={onProviderChange} />);
     });
     expect(tab(el, "GPT")?.getAttribute("aria-selected")).toBe("true");
     expect(el.textContent).toContain("gpt-5.4");
@@ -337,30 +338,53 @@ describe("DiagnosisPanel", () => {
     expect(onProviderChange).toHaveBeenLastCalledWith("anthropic");
   });
 
-  it("renders Insufficient Evidence for 0022600181 on both providers", async () => {
-    const onProviderChange = vi.fn();
-    const el = await mount(<DiagnosisPanel {...baseProps} bundle={insufficient} provider="anthropic" onProviderChange={onProviderChange} />);
+  it.each([insufficient, { ...insufficient, diagnoses: [] }])("renders Insufficient Evidence once with or without providers", async (game) => {
+    const el = await mount(<DiagnosisPanel {...baseProps} bundle={game} view={getDiagnosisView(game, "anthropic")} onProviderChange={noop} />);
     expect(byTestId(el, "insufficient-evidence-card")?.textContent).toContain("Insufficient Evidence");
     expect(el.querySelector('[data-testid^="claim-card-"]')).toBeNull();
-
-    await act(async () => {
-      tab(el, "GPT")?.click();
-    });
-    expect(onProviderChange).toHaveBeenCalledExactlyOnceWith("openai");
-    await act(async () => {
-      mounted?.root.render(<DiagnosisPanel {...baseProps} bundle={insufficient} provider="openai" onProviderChange={onProviderChange} />);
-    });
-    expect(byTestId(el, "insufficient-evidence-card")?.textContent).toContain("Insufficient Evidence");
+    expect(el.querySelector('[role="tablist"]')).toBeNull();
+    expect(el.textContent).not.toContain("AI selection");
     expect(byTestId(el, "diagnosis-scope-pill")?.textContent?.startsWith("Scope: Full Q4 · ")).toBe(true);
   });
 
-  it("shows diagnosis-unavailable (not Insufficient Evidence) when findings exist but diagnoses are empty (--no-ai)", async () => {
+  it("shows play-linked deterministic findings when no AI diagnosis was published", async () => {
     const noAiBundle: GameBundle = { ...bundle, diagnoses: [] };
-    const el = await mount(<DiagnosisPanel {...baseProps} bundle={noAiBundle} provider="anthropic" onProviderChange={noop} />);
+    const view = getDiagnosisView(noAiBundle, "openai");
+    const onSelectCitation = vi.fn();
+    const el = await mount(<DiagnosisPanel {...baseProps} bundle={noAiBundle} view={view} onProviderChange={noop} onSelectCitation={onSelectCitation} />);
 
-    expect(byTestId(el, "diagnosis-unavailable")).not.toBeNull();
+    expect(el.textContent).toContain("Deterministic Collapse Findings");
+    expect(el.textContent).not.toContain("AI selection");
+    expect(el.textContent).not.toContain("Primary driver");
+    expect(el.querySelector('[role="tablist"]')).toBeNull();
     expect(byTestId(el, "insufficient-evidence-card")).toBeNull();
-    expect(byTestId(el, "diagnosis-unavailable")?.textContent).toContain("4 deterministic findings exist");
+    expect(view.claims.map((claim) => claim.findingId)).toEqual(bundle.dossier.findings.map((finding) => finding.findingId));
+    for (const claim of view.claims) {
+      const finding = bundle.dossier.findings.find((entry) => entry.findingId === claim.findingId);
+      expect(finding?.allowedTemplateIds).toContain(claim.templateId);
+      const card = byTestId(el, `claim-card-${claim.findingId}`)!;
+      expect(card).not.toBeNull();
+      for (const an of claim.exampleActionNumbers) {
+        expect(finding?.eligibleActionNumbers).toContain(an);
+        expect(bundle.plays.some((play) => play.actionNumber === an)).toBe(true);
+        expect(byTestId(card, `citation-chip-${an}`)).not.toBeNull();
+      }
+    }
+    await act(async () => {
+      (byTestId(byTestId(el, "claim-card-rim_share_drop")!, "citation-chip-534") as HTMLElement).click();
+    });
+    expect(onSelectCitation).toHaveBeenCalledExactlyOnceWith("rim_share_drop", 534);
+  });
+
+  it("discloses a provider fallback without attributing the cards to its model", async () => {
+    const gpt = bundle.diagnoses.find((diagnosis) => diagnosis.provider === "openai")!;
+    const game: GameBundle = { ...bundle, diagnoses: [{ ...gpt, fallbackReason: "BUDGET_DEFERRED" }] };
+    const el = await mount(<DiagnosisPanel {...baseProps} bundle={game} view={getDiagnosisView(game, "anthropic")} onProviderChange={noop} />);
+
+    expect(byTestId(el, "fallback-badge")?.textContent).toContain("GPT · AI budget deferred");
+    expect(byTestId(el, "claim-card-three_point_cold_spell")).not.toBeNull();
+    expect(el.textContent).not.toContain(gpt.modelId);
+    expect(el.querySelector('[role="tablist"]')).toBeNull();
   });
 });
 

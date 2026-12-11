@@ -3,7 +3,7 @@ import { ModelRefusalError } from "@langchain/core/errors";
 import type { BaseMessage } from "@langchain/core/messages";
 import { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
-import { ModelDiagnosisSchema, type Provider } from "../../shared/schemas.js";
+import { ModelDiagnosisSchema, type Provider, ProviderSchema } from "../../shared/schemas.js";
 
 export interface StructuredDiagnosisRunner {
   readonly provider: Provider;
@@ -15,6 +15,11 @@ export const DEFAULT_MODELS: Record<Provider, string> = {
   anthropic: "claude-sonnet-5-5",
   openai: "gpt-5.4",
 };
+
+const PROVIDER_ENV = {
+  anthropic: { key: "ANTHROPIC_API_KEY", model: "CLUTCHCOURT_ANTHROPIC_MODEL" },
+  openai: { key: "OPENAI_API_KEY", model: "CLUTCHCOURT_OPENAI_MODEL" },
+} as const;
 
 const ALIASES = new Map<string, Provider>([
   ["anthropic", "anthropic"],
@@ -40,16 +45,25 @@ export interface ProviderRunnerConfig {
   fetch?: typeof fetch;
 }
 
-export function createProviderRunner(config: ProviderRunnerConfig): StructuredDiagnosisRunner {
-  configureTracing();
+/** One runner per nonblank provider key, in Anthropic then OpenAI order. */
+export function createConfiguredProviderRunners(env: NodeJS.ProcessEnv = process.env): StructuredDiagnosisRunner[] {
+  return ProviderSchema.options.flatMap((provider) => {
+    const apiKey = env[PROVIDER_ENV[provider].key]?.trim();
+    return apiKey ? [createProviderRunner({ provider, apiKey }, env)] : [];
+  });
+}
+
+export function createProviderRunner(config: ProviderRunnerConfig, env: NodeJS.ProcessEnv = process.env): StructuredDiagnosisRunner {
+  configureTracing(env);
   const provider = resolveProvider(config.provider);
-  const env = process.env;
+  const variables = PROVIDER_ENV[provider];
+  const modelId = config.model ?? (env[variables.model]?.trim() || DEFAULT_MODELS[provider]);
+  const apiKey = config.apiKey ?? env[variables.key]?.trim();
 
   if (provider === "anthropic") {
-    const modelId = config.model ?? (env.CLUTCHCOURT_ANTHROPIC_MODEL || DEFAULT_MODELS.anthropic);
     const model = new ChatAnthropic({
       model: modelId,
-      apiKey: config.apiKey ?? env.ANTHROPIC_API_KEY,
+      apiKey,
       // Disable SDK retries so every HTTP request counts 1:1 against the batch budget.
       maxRetries: 0,
       ...(config.fetch ? { clientOptions: { fetch: config.fetch } } : {}),
@@ -66,10 +80,9 @@ export function createProviderRunner(config: ProviderRunnerConfig): StructuredDi
     };
   }
 
-  const modelId = config.model ?? (env.CLUTCHCOURT_OPENAI_MODEL || DEFAULT_MODELS.openai);
   const model = new ChatOpenAI({
     model: modelId,
-    apiKey: config.apiKey ?? env.OPENAI_API_KEY,
+    apiKey,
     // Disable SDK retries so every HTTP request counts 1:1 against the batch budget.
     maxRetries: 0,
     ...(config.fetch ? { configuration: { fetch: config.fetch } } : {}),
