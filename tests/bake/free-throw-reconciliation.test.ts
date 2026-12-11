@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { afterAll, describe, expect, it } from "vitest";
+import { runBake } from "../../src/bake/cli.js";
 import { runDuckDbBake } from "../../src/bake/duckdb.js";
 import { loadFixtureSources } from "../../src/bake/sources.js";
 import { BAKE_TIMEOUT, bakeSynthetic, cleanupTempDirs, GameBuilder, makeTempDir } from "./helpers.js";
 
 const GAME_ID = "0022600265";
 const FIXTURE_DIR = "fixtures/free-throw-reconciliation";
-const GAME_DATE = "2026-11-18";
 const quote = (path: string) => "'" + path.replaceAll("'", "''") + "'";
 
 afterAll(cleanupTempDirs);
@@ -29,7 +29,7 @@ async function bakeGame(mutation?: { kind: "pbpFiles" | "possessionFiles"; sql: 
     }
     sources[mutation.kind] = [output];
   }
-  return runDuckDbBake(sources, { gameDates: new Map([[GAME_ID, GAME_DATE]]) });
+  return runDuckDbBake(sources);
 }
 
 describe("generic free-throw reconciliation", { timeout: BAKE_TIMEOUT }, () => {
@@ -37,7 +37,9 @@ describe("generic free-throw reconciliation", { timeout: BAKE_TIMEOUT }, () => {
     const result = await bakeGame();
     expect(result.statuses.map(({ gameId, status }) => [gameId, status])).toEqual([[GAME_ID, "ok"]]);
     const [game] = result.games;
-    expect(game).toMatchObject({ finalScoreHome: 112, finalScoreAway: 117, upstreamScoreDriftCount: 0 });
+    expect(game).toMatchObject({
+      gameDate: "2026-11-18", finalScoreHome: 112, finalScoreAway: 117, upstreamScoreDriftCount: 0,
+    });
     const attempts = game!.plays.filter((p) => p.isFreeThrow);
     expect(attempts.filter((p) => !p.ftMade).map((p) => p.actionNumber)).toEqual([
       18, 88, 90, 133, 144, 152, 229, 388, 437, 439, 503, 505, 687,
@@ -50,6 +52,26 @@ describe("generic free-throw reconciliation", { timeout: BAKE_TIMEOUT }, () => {
     expect(game!.plays.filter((p) => p.actionType === "period" && p.subType === "end")
       .map((p) => [p.actionNumber, p.postScoreHome, p.postScoreAway]))
       .toEqual([[171, 29, 31], [346, 51, 64], [523, 83, 83], [698, 112, 117]]);
+  });
+
+  it("keeps the four-game default fixture bake", async () => {
+    const dir = await makeTempDir();
+    const result = await runBake({
+      mode: "fixtures", noAi: true, outDir: join(dir, "bake"), aiCachePath: join(dir, "ai.json"), log: () => {},
+    });
+    expect(result.index.games.map((game) => game.gameId).sort()).toEqual([
+      "0022600110", "0022600181", "0022600203", "0022600335",
+    ]);
+  });
+
+  it("accepts a corroborated miss in a zero-point uncounted possession", async () => {
+    const result = await bakeGame({
+      kind: "possessionFiles",
+      sql: "UPDATE fixture SET count_as_possession = false WHERE possession_number = 6",
+    });
+    expect(result.quarantinedGames).toEqual([]);
+    expect(result.games[0]).toMatchObject({ finalScoreHome: 112, finalScoreAway: 117 });
+    expect(result.games[0]?.plays.find((p) => p.actionNumber === 18)?.ftMade).toBe(false);
   });
 
   it.each([
@@ -66,6 +88,26 @@ describe("generic free-throw reconciliation", { timeout: BAKE_TIMEOUT }, () => {
       actionNumber: 18,
     },
     {
+      name: "a blank attempt with a same-clock rebound after a substitution",
+      kind: "pbpFiles",
+      sql: `UPDATE fixture
+        SET action_type = CASE action_number WHEN 19 THEN 'Substitution' ELSE 'Rebound' END,
+            is_substitution = action_number = 19, is_turnover = false,
+            seconds_remaining = 608, clock = 'PT10M08.00S'
+        WHERE action_number IN (19, 20)`,
+      actionNumber: 18,
+    },
+    {
+      name: "a scoreboard increase contradicted by a rebound after a substitution",
+      kind: "pbpFiles",
+      sql: `UPDATE fixture
+        SET action_type = CASE action_number WHEN 34 THEN 'Substitution' ELSE 'Rebound' END,
+            is_substitution = action_number = 34, is_missed_shot = false, is_field_goal = 0,
+            seconds_remaining = 547, clock = 'PT09M07.00S'
+        WHERE action_number IN (34, 35)`,
+      actionNumber: 33,
+    },
+    {
       name: "a populated scoreboard with no point increase",
       kind: "pbpFiles",
       sql: "UPDATE fixture SET score_home = '4' WHERE action_number = 32",
@@ -78,9 +120,9 @@ describe("generic free-throw reconciliation", { timeout: BAKE_TIMEOUT }, () => {
       actionNumber: 32,
     },
     {
-      name: "a rebound with no matching offensive possession",
+      name: "a technical attempt during an opposing possession",
       kind: "possessionFiles",
-      sql: "UPDATE fixture SET offense_team_id = defense_team_id WHERE possession_number = 6",
+      sql: "UPDATE fixture SET offense_team_id = defense_team_id, defense_team_id = offense_team_id WHERE possession_number = 6",
       actionNumber: 18,
     },
     {
@@ -88,6 +130,21 @@ describe("generic free-throw reconciliation", { timeout: BAKE_TIMEOUT }, () => {
       kind: "possessionFiles",
       sql: "INSERT INTO fixture SELECT * FROM fixture WHERE possession_number = 6",
       actionNumber: 18,
+    },
+    {
+      name: "two overlapping possessions with different offensive teams",
+      kind: "possessionFiles",
+      sql: `INSERT INTO fixture SELECT * REPLACE (
+        possession_number + 1000 AS possession_number, file_row_number + 1000 AS file_row_number,
+        defense_team_id AS offense_team_id, offense_team_id AS defense_team_id
+      ) FROM fixture WHERE possession_number = 6`,
+      actionNumber: 18,
+    },
+    {
+      name: "a generic make in an uncounted scoring possession",
+      kind: "possessionFiles",
+      sql: "UPDATE fixture SET count_as_possession = false WHERE possession_number = 10",
+      actionNumber: 32,
     },
     {
       name: "conflicting possession points that cancel out in the game total",
