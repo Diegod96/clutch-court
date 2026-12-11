@@ -330,6 +330,7 @@ WITH generic_fts AS (
 ), checked_possessions AS (
   SELECT f.game_id, f.action_number,
     r.offense_team_id = f.scoring_team_id
+      AND r.defense_team_id = CASE WHEN f.location = 'h' THEN f.away_team_id ELSE f.home_team_id END
       -- Points in uncounted possessions would be omitted from the lineup stints.
       AND (r.count_as_possession IS TRUE OR (r.points = 0 AND f.ft_made IS FALSE))
       AND r.points = SUM(f.points) FILTER (WHERE r.offense_team_id = f.scoring_team_id) OVER possession
