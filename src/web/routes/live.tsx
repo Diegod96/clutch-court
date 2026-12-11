@@ -121,7 +121,7 @@ function useLivePublication(client: RevisionClient, slateMode: NonNullable<LiveS
   return { index, publishedGameIds, checkPublication };
 }
 
-function useLeaguePriors(client: RevisionClient, revision: string | null): Priors {
+function useLeaguePriors(client: RevisionClient, revision: string | null, retry: number): Priors {
   const [baselines, setBaselines] = useState<SeasonBaselines | null>(null);
   useEffect(() => {
     if (revision === null) return;
@@ -131,7 +131,7 @@ function useLeaguePriors(client: RevisionClient, revision: string | null): Prior
       if (!signal.aborted && data.revision === revision && client.getActiveRevision() === revision) setBaselines(data);
     }).catch(() => {});
     return () => controller.abort();
-  }, [client, revision]);
+  }, [client, revision, retry]);
   return baselines && baselines.revision === revision ? baselines.leagueZonePriors : LEAGUE_AVG_ZONE_FG;
 }
 
@@ -142,7 +142,8 @@ export function LiveTonightPage(): JSX.Element {
   const slateMode = search.slate ?? "today";
   const split: Split = search.split ?? "all";
   const { index, publishedGameIds, checkPublication } = useLivePublication(client, slateMode);
-  const priors = useLeaguePriors(client, index?.revision ?? null);
+  const [baselinesRetry, setBaselinesRetry] = useState(0);
+  const priors = useLeaguePriors(client, index?.revision ?? null, baselinesRetry);
 
   const update = useCallback(
     (patch: Partial<LiveSearch>, replace = false) => void navigate({ search: (prev: LiveSearch) => ({ ...prev, ...patch }), replace }),
@@ -182,6 +183,7 @@ export function LiveTonightPage(): JSX.Element {
   // ---------- Selected game ----------
   const [gameTick, setGameTick] = useState(0);
   const [gameState, setGameState] = useState<GameState>({ status: "idle" });
+  const [lastBoxStatus, setLastBoxStatus] = useState<Pick<ProvisionalLiveGame, "gameId" | "gameStatus"> | null>(null);
   const scheduled = selectedCard?.gameStatus === 1;
   useEffect(() => {
     if (!slateReady) return;
@@ -197,7 +199,9 @@ export function LiveTonightPage(): JSX.Element {
     setGameState((prev) => (prev.status === "ready" && prev.gameId === selectedId ? prev : { status: "loading", gameId: selectedId }));
     fetchProvisionalGame(selectedId, undefined, controller.signal).then(
       (game) => {
-        if (!controller.signal.aborted) setGameState({ status: "ready", gameId: selectedId, game });
+        if (controller.signal.aborted) return;
+        setLastBoxStatus({ gameId: selectedId, gameStatus: game.gameStatus });
+        setGameState({ status: "ready", gameId: selectedId, game });
       },
       (err: unknown) => {
         if (controller.signal.aborted || isAbort(err)) return;
@@ -231,18 +235,18 @@ export function LiveTonightPage(): JSX.Element {
 
   const refresh = useCallback(() => {
     checkPublication("fresh");
+    setBaselinesRetry((n) => n + 1);
     setSlateTick((n) => n + 1);
     setGameTick((n) => n + 1);
   }, [checkPublication]);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const selectedLive = selectedCard?.gameStatus !== 3 && inspectedGame?.gameStatus !== 3 &&
-    (selectedCard?.gameStatus === 2 || inspectedGame?.gameStatus === 2);
-  const slateLive = games.some((g) => g.gameStatus === 2);
-  const refreshLive = useCallback(() => {
-    setSlateTick((n) => n + 1);
-    if (selectedLive) setGameTick((n) => n + 1);
-  }, [selectedLive]);
-  useVisiblePolling(autoRefresh && (selectedLive || slateLive), AUTO_REFRESH_MS, refreshLive);
+  const boxStatus = lastBoxStatus?.gameId === selectedId ? lastBoxStatus.gameStatus : undefined;
+  const selectedLive = !scheduled && (boxStatus ?? selectedCard?.gameStatus) === 2;
+  const slateLive = games.some((g) => g.gameStatus === 2) || (!slateReady && selectedLive);
+  const refreshSlate = useCallback(() => setSlateTick((n) => n + 1), []);
+  const refreshGame = useCallback(() => setGameTick((n) => n + 1), []);
+  useVisiblePolling(autoRefresh && slateLive, AUTO_REFRESH_MS, refreshSlate);
+  useVisiblePolling(autoRefresh && selectedLive, AUTO_REFRESH_MS, refreshGame);
 
   const hasPendingFinals = [...finalGameIds].some((id) => typeof publishedGameIds === "string" || !publishedGameIds.has(id));
   const recheckPendingFinals = useCallback(() => checkPublication("poll"), [checkPublication]);
@@ -345,7 +349,7 @@ export function LiveTonightPage(): JSX.Element {
             priors={priors}
             onTeam={(team) => update({ team }, true)}
             onSplit={(s) => update({ split: s === "all" ? undefined : s }, true)}
-            onRetry={() => setGameTick((n) => n + 1)}
+            onRetry={refreshGame}
           />
         </>
       )}

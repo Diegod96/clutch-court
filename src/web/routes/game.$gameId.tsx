@@ -1,5 +1,5 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   BakedShot,
   FindingId,
@@ -38,6 +38,13 @@ type LoadState =
   | { status: "ready"; bundle: GameBundle; manifest: Manifest; leagueZoneFg: Record<HalfCourtZone, number> | undefined }
   | { status: "not_found"; gameId: string; revision: string }
   | { status: "error"; message: string; skew: boolean };
+
+type LoadedGame = {
+  gameId: string;
+  revision: string | null;
+  reloadToken: number;
+  state: Exclude<LoadState, { status: "loading" }>;
+};
 
 type Plays = readonly FoldedPlay[];
 
@@ -92,43 +99,58 @@ const PRESET_LABELS: Record<WindowPreset, string> = {
 export function FilmRoomPage() {
   const { gameId } = routeApi.useParams();
   const client = useRevisionClient();
-  const [state, setState] = useState<LoadState>({ status: "loading" });
+  const subscribe = useCallback((onChange: () => void) => client.subscribe(onChange), [client]);
+  const getRevision = useCallback(() => client.getActiveRevision(), [client]);
+  const revision = useSyncExternalStore(subscribe, getRevision);
+  const [loaded, setLoaded] = useState<LoadedGame | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setState({ status: "loading" });
-    client
-      .loadGame(gameId, { signal: controller.signal })
-      .then(async (result) => {
-        // null → superseded by a newer request.
-        if (result === null || controller.signal.aborted) return;
-        // Optional season priors for the zone shading: a miss never moves the pinned revision (no skew recovery)
-        // and degrades to the static fallback, so legacy Slice 1 revisions render unchanged.
-        const baselines = await client
-          .loadBaselines({ signal: controller.signal, recoverSkew: false })
-          .catch(() => null);
-        if (controller.signal.aborted) return;
-        const leagueZoneFg =
-          baselines?.revision === result.manifest.revision ? baselines.leagueZonePriors : undefined;
-        setState({ status: "ready", bundle: result.bundle, manifest: result.manifest, leagueZoneFg });
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
+    let active: { controller: AbortController; revision: string | null } | undefined;
+    const load = (initialRevision: string | null) => {
+      active?.controller.abort();
+      const request = { controller: new AbortController(), revision: initialRevision };
+      active = request;
+      const { signal } = request.controller;
+      const save = (state: LoadedGame["state"]) => {
+        if (signal.aborted || request.revision !== client.getActiveRevision()) return;
+        setLoaded({ gameId, revision: request.revision, reloadToken, state });
+      };
+
+      setLoaded(null);
+      void client.loadGame(gameId, { signal }).then(async (result) => {
+        if (!result || signal.aborted || result.manifest.revision !== request.revision) return;
+        const baselines = await client.loadBaselines({ signal, recoverSkew: false }).catch(() => null);
+        const leagueZoneFg = baselines?.revision === result.manifest.revision ? baselines.leagueZonePriors : undefined;
+        save({ status: "ready", bundle: result.bundle, manifest: result.manifest, leagueZoneFg });
+      }).catch((err: unknown) => {
         if (err instanceof GameNotFoundError) {
-          setState({ status: "not_found", gameId: err.gameId, revision: err.revision });
-        } else {
-          setState({
-            status: "error",
-            message: err instanceof Error ? err.message : String(err),
-            skew: err instanceof SkewExhaustedError,
-          });
+          if (err.revision === request.revision) save({ status: "not_found", gameId: err.gameId, revision: err.revision });
+          return;
         }
+        save({ status: "error", message: err instanceof Error ? err.message : String(err), skew: err instanceof SkewExhaustedError });
       });
-    return () => controller.abort();
+    };
+
+    const unsubscribe = client.subscribe(({ manifest }, gameLoadSignal) => {
+      // Let a game load finish its own bounded skew recovery.
+      if (active && (active.controller.signal === gameLoadSignal || active.revision === null)) {
+        active.revision = manifest.revision;
+      } else {
+        load(manifest.revision);
+      }
+    });
+    load(client.getActiveRevision());
+    return () => {
+      unsubscribe();
+      active?.controller.abort();
+    };
   }, [client, gameId, reloadToken]);
 
   const retry = useCallback(() => setReloadToken((n) => n + 1), []);
+  const state: LoadState = loaded?.gameId === gameId && loaded.revision === revision && loaded.reloadToken === reloadToken
+    ? loaded.state
+    : { status: "loading" };
 
   if (state.status === "loading") {
     return (

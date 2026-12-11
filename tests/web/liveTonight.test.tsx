@@ -40,6 +40,8 @@ const INDEX_PATH = `/revisions/${MANIFEST.revision}/index.json`;
 const NEXT_INDEX_PATH = `/revisions/${NEXT_REVISION}/index.json`;
 const FINAL_GAME = SCOREBOARD.games.find((game) => game.gameId === DEN_NOP)!;
 const GAME_PATH = `/api/live/game/${DEN_NOP}`;
+const NEXT_BUNDLE_PATH = `/revisions/${NEXT_REVISION}/games/${DEN_NOP}.json`;
+const BUNDLE = readJson(`public/revisions/${MANIFEST.revision}/games/${DEN_NOP}.json`);
 
 // ---------- fetch mocks ----------
 
@@ -141,12 +143,14 @@ async function renderLive(path: string, routes: Routes = defaultRoutes()) {
   const router: AppRouter = createAppRouter(client, createMemoryHistory({ initialEntries: [path] }));
   const el = await mount(<RouterProvider router={router} />);
   await until(() => byTestId(el, "live-tonight") !== null, `${path} to render`);
-  return { el, router, calls };
+  return { el, router, calls, client };
 }
 
 const filmRoomLink = (el: ParentNode) => byTestId(el, `live-film-room-link-${DEN_NOP}`);
 const publicationStatus = (el: ParentNode) => byTestId(el, `live-film-room-status-${DEN_NOP}`)?.textContent;
 const rimDelta = (el: ParentNode) => byTestId(el, "live-zone-rim")?.closest("tr")?.lastElementChild?.textContent;
+const badgeRevision = (el: ParentNode) => byTestId(el, "active-revision-badge")?.textContent;
+const filmRoomRevision = (el: ParentNode) => byTestId(el, "game-revision-pill")?.textContent;
 
 const liveSearch = (router: AppRouter) =>
   (router.state.matches.find((m) => m.routeId === "/live")?.search ?? {}) as Record<string, unknown>;
@@ -323,6 +327,114 @@ describe("LiveTonightPage (committed fixtures)", () => {
     expect(rimDelta(el)).toBe("+32.4");
   });
 
+  it("retries failed baselines on manual Refresh without changing the revision", async () => {
+    let unavailable = true;
+    const { el, calls } = await renderLive(`/live?game=${DEN_NOP}`, {
+      ...revisionRoutes(() => true),
+      [NEXT_BASELINES_PATH]: () => unavailable ? { status: 503, body: {} } : { status: 200, body: NEXT_BASELINES },
+    });
+    await until(() => calls.includes(NEXT_BASELINES_PATH) && rimDelta(el) === "+17.4", "fallback for unavailable baselines");
+
+    unavailable = false;
+    await click(byTestId(el, "live-refresh"));
+    await until(() => rimDelta(el) === "+32.4", "restored priors on the same revision");
+    expect(badgeRevision(el)).toBe(`rev ${NEXT_REVISION}`);
+    expect(calls.filter((url) => url === NEXT_BASELINES_PATH)).toHaveLength(2);
+    expect(calls.filter((url) => url === "/manifest.json")).toHaveLength(2);
+  });
+
+  it("reloads the open Film Room when a pending publication poll commits after navigation", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let published = false;
+      const nextIndex = Promise.withResolvers<Reply>();
+      const nextBaselines = Promise.withResolvers<Reply>();
+      const { el, calls } = await renderLive(`/live?game=${DEN_NOP}`, {
+        ...revisionRoutes(() => published),
+        "/api/live/scoreboard": { status: 200, body: { ...SCOREBOARD, games: [FINAL_GAME, RECENT.games[0]] } },
+        [NEXT_INDEX_PATH]: () => nextIndex.promise,
+        [NEXT_BUNDLE_PATH]: { status: 200, body: BUNDLE },
+        [NEXT_BASELINES_PATH]: () => nextBaselines.promise,
+      });
+      await until(() => filmRoomLink(el) !== null && rimDelta(el) === "+15.5", "initial Live Tonight revision");
+      published = true;
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
+      expect(calls).toContain(NEXT_INDEX_PATH);
+
+      await click(filmRoomLink(el));
+      await until(() => filmRoomRevision(el) === `rev ${MANIFEST.revision}`, "Film Room on the previous revision");
+      await act(async () => nextIndex.resolve({ status: 200, body: { ...INDEX, revision: NEXT_REVISION } }));
+      await until(() => calls.includes(NEXT_BASELINES_PATH) && badgeRevision(el) === `rev ${NEXT_REVISION}`, "new revision loading");
+      expect(byTestId(el, "film-room-loading")).not.toBeNull();
+      expect(filmRoomRevision(el)).toBeUndefined();
+
+      await act(async () => nextBaselines.resolve({ status: 200, body: NEXT_BASELINES }));
+      await until(() => filmRoomRevision(el) === badgeRevision(el), "Film Room aligned with the new revision");
+      expect(filmRoomRevision(el)).toBe(`rev ${NEXT_REVISION}`);
+      expect(calls.filter((url) => url === NEXT_BUNDLE_PATH)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["game error", "baselines"] as const)("discards late Film Room %s after rollback", async (delayed) => {
+    let published = false;
+    const late = Promise.withResolvers<Reply>();
+    const { el, calls, client } = await renderLive(`/live?game=${DEN_NOP}`, {
+      ...revisionRoutes(() => published),
+      [NEXT_BUNDLE_PATH]: () => delayed === "game error" ? late.promise : { status: 200, body: BUNDLE },
+      [NEXT_BASELINES_PATH]: () => delayed === "baselines" ? late.promise : { status: 200, body: NEXT_BASELINES },
+    });
+    await until(() => filmRoomLink(el) !== null, "published Film Room link");
+    await click(filmRoomLink(el));
+    await until(() => filmRoomRevision(el) === `rev ${MANIFEST.revision}`, "initial Film Room");
+
+    published = true;
+    await act(async () => { await client.loadIndex({ force: true }); });
+    await until(() => calls.includes(delayed === "game error" ? NEXT_BUNDLE_PATH : NEXT_BASELINES_PATH), "new Film Room request in flight");
+    expect(filmRoomRevision(el)).toBeUndefined();
+
+    published = false;
+    await act(async () => { await client.loadIndex({ force: true }); });
+    await until(() => filmRoomRevision(el) === `rev ${MANIFEST.revision}`, "Film Room after rollback");
+    await act(async () => late.resolve(delayed === "game error" ? { status: 503, body: {} } : { status: 200, body: NEXT_BASELINES }));
+    expect(filmRoomRevision(el)).toBe(`rev ${MANIFEST.revision}`);
+    expect(filmRoomRevision(el)).toBe(badgeRevision(el));
+    expect(byTestId(el, "game-load-error")).toBeNull();
+  });
+
+  it("ignores a delayed Shot Explorer skew recovery after Live refreshes the same revision", async () => {
+    let published = true;
+    let baselinesMissing = true;
+    const oldIndex = Promise.withResolvers<Reply>();
+    const { fn, calls } = stubFetch({
+      ...revisionRoutes(() => published),
+      [NEXT_BASELINES_PATH]: () => {
+        if (!baselinesMissing) return { status: 200, body: NEXT_BASELINES };
+        published = false;
+        return { status: 404, body: {} };
+      },
+      [INDEX_PATH]: () => oldIndex.promise,
+    });
+    const client = new RevisionClient({ fetchFn: fn, backoffMs: [], onSchemaMismatch: () => {} });
+    const router = createAppRouter(client, createMemoryHistory({ initialEntries: ["/shots"] }));
+    const el = await mount(<RouterProvider router={router} />);
+    await until(() => calls.includes(INDEX_PATH), "Shot Explorer awaiting the old revision's replacement index");
+
+    published = true;
+    baselinesMissing = false;
+    await click(byTestId(el, "nav-live-tonight"));
+    await until(() => filmRoomLink(el) !== null, "Live Tonight on the published revision");
+    await click(byTestId(el, `live-game-card-${DEN_NOP}`));
+    await until(() => rimDelta(el) === "+32.4", "Live Tonight using the published priors");
+    await click(byTestId(el, "live-refresh"));
+    await until(() => calls.filter((url) => url === NEXT_INDEX_PATH).length === 3 && filmRoomLink(el) !== null, "same-revision refresh confirmed");
+
+    await act(async () => oldIndex.resolve({ status: 200, body: INDEX }));
+    expect(badgeRevision(el)).toBe(`rev ${NEXT_REVISION}`);
+    expect(rimDelta(el)).toBe("+32.4");
+  });
+
   it.each([200, 503])("coalesces manual refreshes behind an older index response (HTTP %i)", async (status) => {
     let published = false;
     const oldIndex = Promise.withResolvers<Reply>();
@@ -465,7 +577,7 @@ describe("LiveTonightPage (committed fixtures)", () => {
     expect(newCalls).not.toContain("/api/live/game/0022600111");
   });
 
-  it("revalidates a newly final game and polls only for its publication while it is pending", async () => {
+  it("revalidates a newly final game, catches up a lagging inspector, and then polls only for publication", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
     let visibility: DocumentVisibilityState = "visible";
@@ -478,23 +590,37 @@ describe("LiveTonightPage (committed fixtures)", () => {
     try {
       let final = false;
       let published = false;
+      let boxState: "live" | "unavailable" | "final" = "live";
       const liveGame = { ...FINAL_GAME, gameStatus: 2, gameStatusText: "4th Quarter" };
       const liveBox = { game: { ...(BOX as { game: Record<string, unknown> }).game, gameStatus: 2, gameStatusText: "4th Quarter" } };
       const { el, calls } = await renderLive("/live", {
         ...revisionRoutes(() => published),
         [INDEX_PATH]: { status: 200, body: { ...INDEX, games: [] } },
         "/api/live/scoreboard": () => ({ status: 200, body: { ...SCOREBOARD, games: [final ? FINAL_GAME : liveGame] } }),
-        // The scoreboard can report Final before the provisional box score catches up.
-        [GAME_PATH]: { status: 200, body: { playbyplay: PBP, boxscore: liveBox, fetchedAt: FETCHED_AT } },
+        [GAME_PATH]: () => boxState === "unavailable"
+          ? { status: 502, body: { error: "upstream_unavailable" } }
+          : { status: 200, body: { playbyplay: PBP, boxscore: boxState === "final" ? BOX : liveBox, fetchedAt: FETCHED_AT } },
       });
       const manifestReads = () => calls.filter((url) => url === "/manifest.json").length;
       const provisionalReads = () => calls.filter((url) => url.startsWith("/api/live/")).length;
+      const scoreboardReads = () => calls.filter((url) => url === "/api/live/scoreboard").length;
+      const inspectorTitle = () => byTestId(el, "live-inspector")?.querySelector("h2")?.textContent;
       await until(() => rimDelta(el) === "+15.5", "initial live game and revision ready");
       expect(filmRoomLink(el)).toBeNull();
 
       final = true;
       await advance(30_000);
       await until(() => manifestReads() === 2 && publicationStatus(el) === "Film Room pending publication", "newly final game revalidated");
+      expect(inspectorTitle()).toContain("4th Quarter");
+      const finalSlateReads = scoreboardReads();
+
+      boxState = "unavailable";
+      await advance(30_000);
+      await until(() => byTestId(el, "live-inspector-error") !== null, "transient error from the lagging feed");
+      boxState = "final";
+      await advance(30_000);
+      await until(() => inspectorTitle()?.includes("Final") === true, "lagging box score caught up");
+      expect(scoreboardReads()).toBe(finalSlateReads);
       const afterFinal = provisionalReads();
 
       await click(byTestId(el, "live-auto-refresh"));

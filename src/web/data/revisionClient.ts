@@ -111,6 +111,9 @@ export interface RevisionSnapshot {
   index: GameIndex;
 }
 
+type RecoverySnapshot = RevisionSnapshot & { switches: number };
+type RevisionListener = (snapshot: RevisionSnapshot, gameLoadSignal?: AbortSignal) => void;
+
 export interface GameLoadResult {
   manifest: Manifest;
   index: GameIndex;
@@ -169,7 +172,7 @@ export class RevisionClient {
 
   private snapshot: RevisionSnapshot | null = null;
   private inflightIndex: Promise<RevisionSnapshot> | null = null;
-  private readonly listeners = new Set<(snapshot: RevisionSnapshot) => void>();
+  private readonly listeners = new Set<RevisionListener>();
   private gameGeneration = 0;
   private gameController: AbortController | null = null;
   private cachedBaselines: { revision: string; data: SeasonBaselines } | null = null;
@@ -203,7 +206,7 @@ export class RevisionClient {
     return this.snapshot?.index ?? null;
   }
 
-  subscribe(listener: (snapshot: RevisionSnapshot) => void): () => void {
+  subscribe(listener: RevisionListener): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -300,9 +303,9 @@ export class RevisionClient {
           controller.signal,
           superseded,
           (rev) => new GameNotFoundError(gameId, rev),
+          signal,
         );
-        if (!recovered) return null;
-        this.commit(recovered.manifest, recovered.index);
+        if (!recovered || superseded()) return null;
         revision = recovered.manifest.revision;
         switches = recovered.switches;
 
@@ -406,8 +409,7 @@ export class RevisionClient {
           superseded,
           (rev) => new TeamNotFoundError(missingTricode, rev),
         );
-        if (!recovered) return null;
-        this.commit(recovered.manifest, recovered.index);
+        if (!recovered || superseded()) return null;
         switches = recovered.switches;
         const delay = this.backoffMs[Math.min(switches - 1, this.backoffMs.length - 1)] ?? 0;
         if (delay > 0) {
@@ -487,7 +489,6 @@ export class RevisionClient {
         (rev) => new BaselinesUnavailableError(rev),
       );
       if (!recovered) throw new BaselinesUnavailableError(revision);
-      this.commit(recovered.manifest, recovered.index);
       revision = recovered.manifest.revision;
       switches = recovered.switches;
       const delay = this.backoffMs[Math.min(switches - 1, this.backoffMs.length - 1)] ?? 0;
@@ -546,8 +547,7 @@ export class RevisionClient {
   }
 
   /**
-   * After a revision-scoped file came back missing: re-read `/manifest.json`. An unchanged revision confirms
-   * the miss (`notFound`); a new one is adopted (index fetched, not yet committed) for the caller to retry.
+   * Follow the committed snapshot if another request superseded this recovery, including a same-revision refresh.
    */
   private async recoverFromMissing(
     failedRevision: string,
@@ -555,7 +555,38 @@ export class RevisionClient {
     signal: AbortSignal,
     superseded: () => boolean,
     notFound: (revision: string) => Error,
-  ): Promise<(RevisionSnapshot & { switches: number }) | null> {
+    gameLoadSignal?: AbortSignal,
+  ): Promise<RecoverySnapshot | null> {
+    const observed = this.snapshot;
+    const follow = (active: RevisionSnapshot) => {
+      if (startingSwitches >= this.maxSkewRetries) throw new SkewExhaustedError(startingSwitches);
+      return { ...active, switches: startingSwitches + 1 };
+    };
+    if (observed && observed.manifest.revision !== failedRevision) return follow(observed);
+
+    const result = await this.findReplacement(
+      failedRevision, startingSwitches, signal, () => superseded() || this.snapshot !== observed, notFound,
+    ).then(
+      (replacement) => ({ replacement }),
+      (error: unknown) => ({ error }),
+    );
+    if (superseded()) return null;
+    const active = this.snapshot;
+    if (active && active !== observed) return follow(active);
+    if ("error" in result) throw result.error;
+    const replacement = result.replacement;
+    if (replacement) this.commit(replacement.manifest, replacement.index, gameLoadSignal);
+    return replacement;
+  }
+
+  /** Check whether the manifest moved, reading the replacement index before adopting it. */
+  private async findReplacement(
+    failedRevision: string,
+    startingSwitches: number,
+    signal: AbortSignal,
+    superseded: () => boolean,
+    notFound: (revision: string) => Error,
+  ): Promise<RecoverySnapshot | null> {
     let prevRevision = failedRevision;
     let switches = startingSwitches;
     for (;;) {
@@ -636,14 +667,14 @@ export class RevisionClient {
   }
 
   /** Swaps manifest + index together and notifies subscribers when the revision changes. */
-  private commit(manifest: Manifest, index: GameIndex): void {
+  private commit(manifest: Manifest, index: GameIndex, gameLoadSignal?: AbortSignal): void {
     const previous = this.snapshot?.manifest.revision ?? null;
     const snapshot: RevisionSnapshot = { manifest, index };
     this.snapshot = snapshot;
     if (previous === manifest.revision) return;
     this.cachedBaselines = null;
     this.cachedTeams.clear();
-    for (const listener of [...this.listeners]) listener(snapshot);
+    for (const listener of [...this.listeners]) listener(snapshot, gameLoadSignal);
   }
 }
 
