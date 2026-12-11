@@ -2,20 +2,24 @@ import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { GameIndexSchema, ManifestSchema } from "../src/shared/schemas.js";
+import { GameIdSchema, GameIndexSchema, ManifestSchema } from "../src/shared/schemas.js";
 import { SCHEDULE_URL, UPSTREAM_HEADERS } from "../src/worker/index.js";
 
 const DEFAULT_GRACE_DAYS = 1;
 const GRACE_DAYS_VAR = "CLUTCHCOURT_FRESHNESS_GRACE_DAYS";
 const NBA_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" });
+const MAX_MISSING_EXAMPLES = 5;
 // Regular season, playoffs, play-in, and NBA Cup final, as in the Live schedule.
 const COMPETITIVE_GAME_ID = /^00[2456]\d{7}$/;
+const ScheduleDateSchema = z.string()
+  .transform((date) => date.replace(/^(\d{2})\/(\d{2})\/(\d{4})(?: \d{2}:\d{2}:\d{2})?$/, "$3-$1-$2"))
+  .pipe(z.iso.date());
 const ScheduleSchema = z.object({
   leagueSchedule: z.object({
     gameDates: z.array(z.object({
-      gameDate: z.string(),
-      games: z.array(z.object({ gameId: z.string(), gameStatus: z.number().int() })),
-    })).min(1),
+      gameDate: ScheduleDateSchema,
+      games: z.array(z.object({ gameId: GameIdSchema, gameStatus: z.int().min(1).max(3) })),
+    })).refine((dates) => dates.some(({ games }) => games.length > 0)),
   }),
 });
 
@@ -31,18 +35,46 @@ async function readSnapshot(read: ReadJson) {
     (latest, { gameDate }) => latest === null || gameDate > latest ? gameDate : latest,
     null,
   );
-  return { manifest, latestDate, gameCount: index.games.length };
+  return { manifest, latestDate, games: index.games };
 }
 
-function expectedGameDate(scheduleJson: unknown, cutoff: string): string | null {
+function latestDueSlate(scheduleJson: unknown, cutoff: string) {
   const { leagueSchedule } = ScheduleSchema.parse(scheduleJson);
-  let latest: string | null = null;
+  const finalDates = new Map<string, string>();
+  let latestDate: string | null = null;
   for (const { gameDate, games } of leagueSchedule.gameDates) {
-    if (!games.some((game) => game.gameStatus === 3 && COMPETITIVE_GAME_ID.test(game.gameId))) continue;
-    const date = z.iso.date().parse(gameDate.replace(/^(\d{2})\/(\d{2})\/(\d{4})(?: .*)?$/, "$3-$1-$2"));
-    if (date <= cutoff && (latest === null || date > latest)) latest = date;
+    for (const { gameId, gameStatus } of games) {
+      if (gameStatus !== 3 || !COMPETITIVE_GAME_ID.test(gameId)) continue;
+      const priorDate = finalDates.get(gameId);
+      if (priorDate && priorDate !== gameDate) throw new Error("Conflicting schedule dates for a final game");
+      finalDates.set(gameId, gameDate);
+      if (gameDate <= cutoff && (latestDate === null || gameDate > latestDate)) latestDate = gameDate;
+    }
   }
-  return latest;
+  if (latestDate === null) return null;
+  const gameIds = [...finalDates].filter(([, date]) => date === latestDate).map(([id]) => id).sort();
+  return { date: latestDate, gameIds };
+}
+
+function checkSlateCoverage(slate: NonNullable<ReturnType<typeof latestDueSlate>>, snapshot: Awaited<ReturnType<typeof readSnapshot>>) {
+  const { manifest, games } = snapshot;
+  const indexedDates = new Map(games.map(({ gameId, gameDate }) => [gameId, gameDate]));
+  const missing = slate.gameIds.filter((id) => indexedDates.get(id) !== slate.date);
+  const coverage = `${slate.date} (${slate.gameIds.length - missing.length}/${slate.gameIds.length} finals indexed on that date)`;
+  if (missing.length === 0) return { coverage, warning: null };
+
+  const pending = new Set(manifest.pendingGames);
+  const quarantined = new Set(manifest.quarantinedGames.map(({ gameId }) => gameId));
+  const examples = missing.slice(0, MAX_MISSING_EXAMPLES).map((id) => {
+    const indexedDate = indexedDates.get(id);
+    const details = [indexedDate && `indexed on ${indexedDate}`, pending.has(id) && "pending", quarantined.has(id) && "quarantined"]
+      .filter(Boolean);
+    return details.length ? `${id} (${details.join(", ")})` : id;
+  });
+  if (missing.length > examples.length) examples.push(`${missing.length - examples.length} more`);
+  const warning = `The active index is missing ${missing.length} of ${slate.gameIds.length} NBA finals on ${slate.date} (${examples.join(", ")}). ` +
+    "Check the SportsDataverse release assets, bake backlog, and indexed game dates before rerunning.";
+  return { coverage, warning };
 }
 
 export async function checkNightlyHealth({
@@ -77,7 +109,7 @@ export async function checkNightlyHealth({
   };
   const dist = await readSnapshot(async (path) => JSON.parse(await readFile(join(distDir, path), "utf8")));
   const [schedule, served] = await Promise.allSettled([
-    fetchJson(SCHEDULE_URL, UPSTREAM_HEADERS).then((raw) => expectedGameDate(raw, cutoff)),
+    fetchJson(SCHEDULE_URL, UPSTREAM_HEADERS).then((raw) => latestDueSlate(raw, cutoff)),
     siteUrl ? readSnapshot((path) => fetchJson(new URL(`/${path}`, siteUrl))) : Promise.resolve(null),
   ]);
 
@@ -90,27 +122,29 @@ export async function checkNightlyHealth({
   }
 
   let freshness: string;
+  let dueSlate = "unknown";
   if (schedule.status === "rejected") {
     freshness = "Unknown: NBA schedule unavailable or invalid.";
     warnings.push("Could not verify freshness against the NBA schedule. Check the cdn.nba.com schedule feed and rerun the workflow.");
   } else if (schedule.value === null) {
-    freshness = "No completed games due by the cutoff.";
-  } else if (published.latestDate === null || published.latestDate < schedule.value) {
-    freshness = "Stale: a newer final game is due.";
-    warnings.push(`Latest indexed game is ${published.latestDate ?? "absent"}, but the NBA schedule has a final game dated ${schedule.value} past the grace period. Check the SportsDataverse release assets and the bake's pending and quarantined games before rerunning.`);
+    freshness = "No competitive finals due in the NBA schedule by the cutoff.";
+    dueSlate = "none";
   } else {
-    freshness = "Current for the completed NBA schedule.";
+    const { coverage, warning } = checkSlateCoverage(schedule.value, published);
+    dueSlate = coverage;
+    freshness = warning ? "Incomplete coverage for the latest due NBA slate." : "Complete finals coverage for the latest due NBA slate.";
+    if (warning) warnings.push(warning);
   }
 
-  const { manifest, latestDate, gameCount } = published;
+  const { manifest, latestDate, games } = published;
   const summary = [
     "### Game freshness",
     "",
     `- Status: ${freshness}`,
     `- Source: ${source}`,
     `- Revision: \`${manifest.revision}\``,
-    `- Latest indexed game: ${latestDate ?? "none"} (${gameCount} games)`,
-    `- Latest final game due: ${schedule.status === "fulfilled" ? schedule.value ?? "none" : "unknown"}`,
+    `- Latest indexed game: ${latestDate ?? "none"} (${games.length} games)`,
+    `- Latest due NBA slate: ${dueSlate}`,
     `- Cutoff: ${cutoff} ET (grace days: ${graceDays}, current date excluded)`,
     `- Manifest checked at: ${manifest.checkedAt}`,
     `- Bake backlog: ${manifest.pendingGames.length} pending, ${manifest.quarantinedGames.length} quarantined`,
