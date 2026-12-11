@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
@@ -9,7 +9,7 @@ import type { BaseMessage } from "@langchain/core/messages";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StructuredDiagnosisRunner } from "../../src/bake/ai/providers.js";
 import { BakeAbortError, BakeUsageError, type BakeCliOptions, type DiagnoseGameHook, parseBakeArgs, runBake } from "../../src/bake/cli.js";
-import { BakeSourceError, DATASETS, fetchLiveSources, REPO_ROOT } from "../../src/bake/sources.js";
+import { BakeSourceError, fetchLiveSources, liveUpstreamTag, loadFixtureSources, REPO_ROOT, RELEASE_API_BASE_URL, RELEASE_BASE_URL } from "../../src/bake/sources.js";
 import {
   type FindingId,
   GameBundleSchema,
@@ -163,6 +163,11 @@ describe("parseBakeArgs", () => {
     });
   });
 
+  it("parses a live season by its ending year in either value form", () => {
+    expect(parseBakeArgs(["--live", "--season=2026"]).season).toBe(2026);
+    expect(parseBakeArgs(["--live", "--season", "2027"]).season).toBe(2027);
+  });
+
   it.each([
     [[]],
     [["--fixtures", "--ai-cache"]],
@@ -172,6 +177,14 @@ describe("parseBakeArgs", () => {
     [["--fixtures", "--out"]],
     [["--fixtures", "--max-ai-calls=-1"]],
     [["--live", "--fixture-dirs=a"]],
+    [["--fixtures", "--season=2027"]],
+    [["--live", "--season"]],
+    [["--live", "--season="]],
+    [["--live", "--season=2025-26"]],
+    [["--live", "--season=2026.0"]],
+    [["--live", "--season=02026"]],
+    [["--live", "--season=999"]],
+    [["--live", "--season=../../2026"]],
     [["--fixtures", "positional"]],
   ])("rejects %j", (argv) => {
     expect(() => parseBakeArgs(argv)).toThrow(BakeUsageError);
@@ -482,42 +495,149 @@ describe("built-in AI diagnostician (offline dual-provider runners)", { timeout:
 describe("fetchLiveSources SHA-256 verification", () => {
   const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-  it("verifies downloads against GitHub release asset digests and fails closed before caching on mismatch", async () => {
-    const payloads = new Map<string, Uint8Array>([
-      [DATASETS.pbp.asset, new Uint8Array([1, 2, 3, 4])],
-      [DATASETS.lineups.asset, new Uint8Array([5, 6, 7, 8])],
-      [DATASETS.possessions.asset, new Uint8Array([9, 10, 11, 12])],
-    ]);
-    const makeFetch = (tamperPbp: boolean): typeof fetch =>
-      (async (input) => {
-        const url = String(input);
-        const tagMatch = /\/releases\/tags\/([^/]+)$/.exec(url);
-        if (tagMatch) {
-          const entry = Object.values(DATASETS).find((d) => d.tag === tagMatch[1]);
-          const bytes = entry ? payloads.get(entry.asset) : undefined;
-          if (!entry || !bytes) return new Response("not found", { status: 404 });
-          return new Response(JSON.stringify({ assets: [{ name: entry.asset, digest: `sha256:${sha(bytes)}` }] }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
+  function mockReleaseFetch(year: number, tamperPbp = false) {
+    const releases = [
+      ["nba_stats_pbp", `nba_play_by_play_${year}.parquet`],
+      ["nba_stats_game_lineups", `nba_lineups_${year}.parquet`],
+      ["nba_stats_possessions", `nba_possessions_${year}.parquet`],
+      ["nba_stats_team_game_logs", `team_game_logs_${year}.parquet`],
+    ] as const;
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      for (const [index, [tag, name]] of releases.entries()) {
+        const bytes = Uint8Array.of(index);
+        if (input === `${RELEASE_API_BASE_URL}/${tag}`) {
+          return Response.json({ assets: [{ name, digest: `sha256:${sha(bytes)}` }] });
         }
-        const asset = url.split("/").pop() ?? "";
-        const bytes = payloads.get(asset);
-        if (!bytes) return new Response("not found", { status: 404 });
-        const body = tamperPbp && asset === DATASETS.pbp.asset ? new Uint8Array([99, 99]) : bytes;
-        return new Response(body, { status: 200 });
-      }) as typeof fetch;
+        if (input === `${RELEASE_BASE_URL}/${tag}/${name}`) {
+          return new Response(tamperPbp && index === 0 ? Uint8Array.of(99) : bytes);
+        }
+      }
+      return new Response("not found", { status: 404 });
+    });
+    return { releases, fetchImpl };
+  }
 
-    const okDir = await makeTempDir();
-    const res = await fetchLiveSources({ cacheDir: okDir, includeTeamGameLogs: false, fetchImpl: makeFetch(false) });
-    expect(res.pbpFiles).toHaveLength(1);
-    expect(existsSync(join(okDir, DATASETS.pbp.asset))).toBe(true);
+  it.each([undefined, 2026])("uses the matching filenames and metadata for season %s (undefined uses 2027)", async (season) => {
+    const year = season ?? 2027;
+    const cacheDir = await makeTempDir();
+    const { releases, fetchImpl } = mockReleaseFetch(year);
+    const res = await fetchLiveSources({ season, cacheDir, fetchImpl });
+    expect(res.upstreamTag).toBe(`nba_stats_pbp,nba_stats_game_lineups,nba_stats_possessions@${year}`);
+    expect([res.pbpFiles[0], res.lineupFiles[0], res.possessionFiles[0], res.teamGameLogsFile]).toEqual(
+      releases.map(([, asset]) => join(cacheDir, asset)),
+    );
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(releases.flatMap(([tag, asset]) => [
+      `${RELEASE_API_BASE_URL}/${tag}`,
+      `${RELEASE_BASE_URL}/${tag}/${asset}`,
+    ]));
+    expect((await readdir(cacheDir)).sort()).toEqual(releases.map(([, asset]) => asset).sort());
+    expect(Object.values(res.fileSha256)).toEqual(releases.map((_, index) => sha(Uint8Array.of(index))));
+  });
 
+  it("fails closed before caching a selected-season asset with the wrong digest", async () => {
     const badDir = await makeTempDir();
+    const { fetchImpl } = mockReleaseFetch(2026, true);
     await expect(
-      fetchLiveSources({ cacheDir: badDir, includeTeamGameLogs: false, fetchImpl: makeFetch(true) }),
+      fetchLiveSources({ season: 2026, cacheDir: badDir, includeTeamGameLogs: false, fetchImpl }),
     ).rejects.toThrow(BakeSourceError);
-    expect(existsSync(join(badDir, DATASETS.pbp.asset))).toBe(false);
+    expect(await readdir(badDir)).toEqual([]);
+  });
+
+  it("rejects an invalid programmatic season before fetching or creating a cache", async () => {
+    const cacheDir = join(await makeTempDir(), "raw");
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(fetchLiveSources({ season: 2026.5, cacheDir, fetchImpl })).rejects.toThrow(BakeSourceError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(existsSync(cacheDir)).toBe(false);
+  });
+});
+
+describe("live bake season boundaries", { timeout: BAKE_TIMEOUT }, () => {
+  const liveBake = async (outDir: string, dirs: string[], extra: Partial<BakeCliOptions> = {}) => {
+    const season = extra.season ?? 2027;
+    const sources = { ...(await loadFixtureSources(dirs)), mode: "live" as const, upstreamTag: liveUpstreamTag(season) };
+    return runBake({ mode: "live", sources, outDir, noAi: true, log: silent, ...extra });
+  };
+
+  it("rejects an alternate season in public/, including an alias to a subdirectory", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(runBake({ mode: "live", season: 2026, fetchImpl })).rejects.toThrow("requires --out outside public/");
+    const alias = join(await makeTempDir(), "public-alias");
+    await symlink(join(REPO_ROOT, "public"), alias, "dir");
+    await expect(runBake({ mode: "live", season: 2026, outDir: join(alias, "alternate"), fetchImpl })).rejects.toThrow(BakeUsageError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("checks both the local output season and an explicit previous origin before downloading", async () => {
+    const out = await makeTempDir();
+    const current = await liveBake(out, [FLAGSHIP]);
+    const before = await snapshot(out);
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ ...current.manifest, upstreamTag: liveUpstreamTag(2026) }));
+    const prior = { prevOrigin: "https://previous.example", fetchImpl };
+    await expect(runBake({ mode: "live", season: 2026, outDir: out, ...prior, allowRegressions: ["0022600110"] })).rejects.toThrow(
+      /output directory has incompatible bake sources.*@2027.*@2026/,
+    );
+    expect(await snapshot(out)).toEqual(before);
+
+    const empty = await makeTempDir();
+    await expect(runBake({ mode: "live", outDir: empty, ...prior })).rejects.toThrow(/previous manifest has incompatible bake sources.*@2026.*@2027/);
+    expect(await snapshot(empty)).toEqual({});
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("https://previous.example/manifest.json"));
+  });
+
+  it("refuses to prune a live output with existing revisions of unknown season", async () => {
+    const out = await makeTempDir();
+    await liveBake(out, [FLAGSHIP]);
+    await rm(join(out, "manifest.json"));
+    const before = await snapshot(out);
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(runBake({ mode: "live", season: 2026, outDir: out, fetchImpl })).rejects.toThrow("cannot verify the season of existing revisions");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual(before);
+  });
+
+  it("publishes an isolated alternate season, enforces regressions, and carries forward same-season revisions", async () => {
+    const out = await makeTempDir();
+    const options = { season: 2026 };
+    const first = await liveBake(out, [FLAGSHIP], options);
+    expect(first.previousRevision).toBeNull();
+    expect(first.manifest.upstreamTag).toBe(liveUpstreamTag(2026));
+    const before = await snapshot(out);
+    await expect(liveBake(out, [CONTROL], options)).rejects.toThrow("regression: published game 0022600110 is now missing");
+    expect(await snapshot(out)).toEqual(before);
+
+    const next = await liveBake(out, [FLAGSHIP, CONTROL], options);
+    expect(next.previousRevision).toBe(first.revision);
+    const unchanged = await liveBake(out, [FLAGSHIP, CONTROL], options);
+    expect(unchanged.noOp).toBe(true);
+    expect(unchanged.previousRevision).toBe(first.revision);
+    expect(await revisionsOnDisk(out)).toEqual([first.revision, next.revision].sort());
+  });
+
+  it("does not replace a season published after another bake checked an empty output", async () => {
+    const out = await makeTempDir();
+    const reachedDiagnosis = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const slow = liveBake(out, [FLAGSHIP], {
+      season: 2026,
+      noAi: false,
+      diagnoseGame: async () => {
+        reachedDiagnosis.resolve();
+        await resume.promise;
+        return { diagnoses: [], aiCallsUsed: 0 };
+      },
+    });
+    let before: Record<string, string> | null;
+    try {
+      await Promise.race([reachedDiagnosis.promise, slow]);
+      await liveBake(out, [CONTROL]);
+      before = await snapshot(out);
+    } finally {
+      resume.resolve();
+    }
+    await expect(slow).rejects.toThrow(/manifest.json.*changed during this bake/);
+    expect(await snapshot(out)).toEqual(before);
+    expect(existsSync(join(out, ".bake-lock"))).toBe(false);
   });
 });
 
