@@ -228,7 +228,15 @@ export class RevisionClient {
     }
     if (!this.inflightIndex) {
       const run = async () => {
-        const snapshot = await this.fetchSnapshotWithSkewRetry(undefined);
+        const startedOn = this.snapshot;
+        let snapshot = await this.fetchSnapshotWithSkewRetry(undefined);
+        const recovered = this.snapshot;
+        if (recovered && recovered !== startedOn && recovered.manifest.revision !== snapshot.manifest.revision) {
+          // A missing game or profile triggered recovery during this read. Confirm any rollback
+          // against the current manifest, deferring to a second recovery if it wins the race.
+          snapshot = await this.fetchSnapshotWithSkewRetry(undefined);
+          if (this.snapshot && this.snapshot !== recovered) return this.snapshot;
+        }
         this.commit(snapshot.manifest, snapshot.index);
         return snapshot;
       };

@@ -241,7 +241,7 @@ export function LiveTonightPage(): JSX.Element {
   }, [checkPublication]);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const boxStatus = lastBoxStatus?.gameId === selectedId ? lastBoxStatus.gameStatus : undefined;
-  const selectedLive = !scheduled && (boxStatus ?? selectedCard?.gameStatus) === 2;
+  const selectedLive = !scheduled && boxStatus !== 3 && (boxStatus === 2 || selectedCard?.gameStatus === 2);
   const slateLive = games.some((g) => g.gameStatus === 2) || (!slateReady && selectedLive);
   const refreshSlate = useCallback(() => setSlateTick((n) => n + 1), []);
   const refreshGame = useCallback(() => setGameTick((n) => n + 1), []);

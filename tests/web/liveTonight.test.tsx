@@ -577,6 +577,32 @@ describe("LiveTonightPage (committed fixtures)", () => {
     expect(newCalls).not.toContain("/api/live/game/0022600111");
   });
 
+  it("keeps polling a scheduled box score when the scoreboard is already live", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const card = { ...FINAL_GAME, gameStatus: 2, period: 1, gameStatusText: "1st Quarter" };
+      const box = (BOX as { game: Record<string, unknown> }).game;
+      const scheduled = { ...box, gameStatus: 1, period: 0, gameStatusText: "Scheduled" };
+      const live = { ...box, gameStatus: 2, period: 1, gameStatusText: "1st Quarter" };
+      let reads = 0;
+      const { el } = await renderLive("/live", {
+        ...defaultRoutes(),
+        "/api/live/scoreboard": { status: 200, body: { ...SCOREBOARD, games: [card] } },
+        [GAME_PATH]: () => ({
+          status: 200,
+          body: { playbyplay: PBP, boxscore: { game: ++reads === 1 ? scheduled : live }, fetchedAt: FETCHED_AT },
+        }),
+      });
+      const title = () => byTestId(el, "live-inspector")?.querySelector("h2")?.textContent;
+      await until(() => title()?.includes("Scheduled") === true, "lagging box score");
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(reads).toBe(2);
+      expect(title()).toContain("1st Quarter");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("revalidates a newly final game, catches up a lagging inspector, and then polls only for publication", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
