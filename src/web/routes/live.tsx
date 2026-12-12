@@ -1,5 +1,5 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
+import { type JSX, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   LiveScoreboardGame,
   LiveScoreboardResponse,
@@ -7,8 +7,10 @@ import type {
   LiveTeam,
   ProvisionalLiveGame,
 } from "../../shared/live.js";
+import type { GameIndexEntry, SeasonBaselines } from "../../shared/schemas.js";
 import { CourtLines, HOOP_X, HOOP_Y } from "../components/HalfCourtSvg.js";
 import { fetchLiveScoreboard, fetchProvisionalGame, fetchRecentGames, LiveApiError } from "../data/liveClient.js";
+import type { RevisionClient } from "../data/revisionClient.js";
 import {
   formatPct,
   formatPeriodLabel,
@@ -26,10 +28,13 @@ import { type LiveSearch, useRevisionClient } from "../router.js";
 const routeApi = getRouteApi("/live");
 
 const AUTO_REFRESH_MS = 30_000;
+const PUBLICATION_REFRESH_MS = 120_000;
 
 type Side = "home" | "away";
 type Split = "all" | "q4" | "clutch";
 type Priors = Record<HalfCourtZone, number>;
+type IndexStatus = "checking" | "unavailable";
+type PublishedGameIds = ReadonlySet<string> | IndexStatus;
 
 type SlateState =
   | { status: "loading" }
@@ -62,32 +67,88 @@ function formatTipoff(utc: string): string | null {
 const autoSelect = (games: readonly LiveScoreboardGame[]) =>
   games.find((g) => g.gameStatus === 2) ?? games.find((g) => g.gameStatus === 3) ?? games[0] ?? null;
 
+function useVisiblePolling(enabled: boolean, interval: number, refresh: () => void) {
+  useEffect(() => {
+    if (!enabled) return;
+    const trigger = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    const timer = setInterval(trigger, interval);
+    document.addEventListener("visibilitychange", trigger);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", trigger);
+    };
+  }, [enabled, interval, refresh]);
+}
+
+function useLivePublication(client: RevisionClient, slateMode: NonNullable<LiveSearch["slate"]>) {
+  const subscribe = useCallback((onChange: () => void) => client.subscribe(onChange), [client]);
+  const getIndex = useCallback(() => client.getIndex(), [client]);
+  const index = useSyncExternalStore(subscribe, getIndex);
+  const revision = index?.revision ?? null;
+  const [checkState, setCheckState] = useState<"checking" | { failedRevision: string | null } | null>("checking");
+  const request = useRef<AbortController | null>(null);
+
+  const checkPublication = useCallback((kind: "fresh" | "poll") => {
+    const fresh = kind === "fresh";
+    if (!fresh && request.current) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    if (fresh) setCheckState("checking");
+    const { signal } = controller;
+    void client.loadIndex({ force: true, afterInflight: fresh, signal }).then(
+      () => {
+        if (!signal.aborted) setCheckState(null);
+      },
+      () => {
+        if (!signal.aborted) setCheckState({ failedRevision: client.getActiveRevision() });
+      },
+    ).finally(() => {
+      if (request.current === controller) request.current = null;
+    });
+  }, [client]);
+
+  useEffect(() => () => request.current?.abort(), [client]);
+  useEffect(() => checkPublication("fresh"), [checkPublication, slateMode]);
+
+  const publishedGameIds = useMemo<PublishedGameIds>(() => {
+    if (checkState === "checking") return checkState;
+    if (checkState?.failedRevision === revision) return "unavailable";
+    return index ? new Set(index.games.map((game) => game.gameId)) : "checking";
+  }, [checkState, index, revision]);
+  return { index, publishedGameIds, checkPublication };
+}
+
+function useLeaguePriors(client: RevisionClient, revision: string | null, retry: number): Priors {
+  const [baselines, setBaselines] = useState<SeasonBaselines | null>(null);
+  useEffect(() => {
+    if (revision === null) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void client.loadBaselines({ signal, recoverSkew: false }).then((data) => {
+      if (!signal.aborted && data.revision === revision && client.getActiveRevision() === revision) setBaselines(data);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [client, revision, retry]);
+  return baselines && baselines.revision === revision ? baselines.leagueZonePriors : LEAGUE_AVG_ZONE_FG;
+}
+
 export function LiveTonightPage(): JSX.Element {
   const search: LiveSearch = routeApi.useSearch();
   const navigate = routeApi.useNavigate();
   const client = useRevisionClient();
   const slateMode = search.slate ?? "today";
   const split: Split = search.split ?? "all";
+  const { index, publishedGameIds, checkPublication } = useLivePublication(client, slateMode);
+  const [baselinesRetry, setBaselinesRetry] = useState(0);
+  const priors = useLeaguePriors(client, index?.revision ?? null, baselinesRetry);
 
   const update = useCallback(
     (patch: Partial<LiveSearch>, replace = false) => void navigate({ search: (prev: LiveSearch) => ({ ...prev, ...patch }), replace }),
     [navigate],
   );
-
-  // League zone priors from the committed season baselines (optional decoration: never moves the revision).
-  const [priors, setPriors] = useState<Priors | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    client
-      .loadBaselines({ signal: controller.signal, recoverSkew: false })
-      .then((b) => {
-        if (!controller.signal.aborted) setPriors(b.leagueZonePriors);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setPriors(null);
-      });
-    return () => controller.abort();
-  }, [client]);
 
   // ---------- Slate ----------
   const [slateTick, setSlateTick] = useState(0);
@@ -122,6 +183,7 @@ export function LiveTonightPage(): JSX.Element {
   // ---------- Selected game ----------
   const [gameTick, setGameTick] = useState(0);
   const [gameState, setGameState] = useState<GameState>({ status: "idle" });
+  const [lastBoxStatus, setLastBoxStatus] = useState<Pick<ProvisionalLiveGame, "gameId" | "gameStatus"> | null>(null);
   const scheduled = selectedCard?.gameStatus === 1;
   useEffect(() => {
     if (!slateReady) return;
@@ -137,7 +199,9 @@ export function LiveTonightPage(): JSX.Element {
     setGameState((prev) => (prev.status === "ready" && prev.gameId === selectedId ? prev : { status: "loading", gameId: selectedId }));
     fetchProvisionalGame(selectedId, undefined, controller.signal).then(
       (game) => {
-        if (!controller.signal.aborted) setGameState({ status: "ready", gameId: selectedId, game });
+        if (controller.signal.aborted) return;
+        setLastBoxStatus({ gameId: selectedId, gameStatus: game.gameStatus });
+        setGameState({ status: "ready", gameId: selectedId, game });
       },
       (err: unknown) => {
         if (controller.signal.aborted || isAbort(err)) return;
@@ -152,33 +216,41 @@ export function LiveTonightPage(): JSX.Element {
   }, [slateReady, selectedId, scheduled, gameTick]);
 
   // ---------- Refresh ----------
+  const inspectedGame = gameState.status === "ready" && gameState.gameId === selectedId ? gameState.game : null;
+  const offSlateFinalId = selectedCard === null && inspectedGame?.gameStatus === 3 ? inspectedGame.gameId : null;
+  const finalGameIds = useMemo(() => {
+    const ids = new Set(games.filter((game) => game.gameStatus === 3).map((game) => game.gameId));
+    if (offSlateFinalId) ids.add(offSlateFinalId);
+    return ids;
+  }, [games, offSlateFinalId]);
+  const previousFinals = useRef<{ mode: typeof slateMode; ids: ReadonlySet<string> } | null>(null);
+  useEffect(() => {
+    if (!slateReady) return;
+    const previous = previousFinals.current;
+    previousFinals.current = { mode: slateMode, ids: finalGameIds };
+    if (previous?.mode === slateMode && [...finalGameIds].some((id) => !previous.ids.has(id))) {
+      checkPublication("fresh");
+    }
+  }, [checkPublication, finalGameIds, slateMode, slateReady]);
+
   const refresh = useCallback(() => {
+    checkPublication("fresh");
+    setBaselinesRetry((n) => n + 1);
     setSlateTick((n) => n + 1);
     setGameTick((n) => n + 1);
-  }, []);
+  }, [checkPublication]);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const selectedLive =
-    (gameState.status === "ready" && gameState.gameId === selectedId && gameState.game.gameStatus === 2) ||
-    selectedCard?.gameStatus === 2;
-  const slateLive = games.some((g) => g.gameStatus === 2);
-  const shouldPoll = autoRefresh && (selectedLive || slateLive);
-  useEffect(() => {
-    if (!shouldPoll) return;
-    const trigger = () => {
-      if (document.visibilityState !== "visible") return;
-      setSlateTick((n) => n + 1);
-      if (selectedLive) setGameTick((n) => n + 1);
-    };
-    const timer = setInterval(trigger, AUTO_REFRESH_MS);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") trigger();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [shouldPoll, selectedLive]);
+  const boxStatus = lastBoxStatus?.gameId === selectedId ? lastBoxStatus.gameStatus : undefined;
+  const selectedLive = !scheduled && boxStatus !== 3 && (boxStatus === 2 || selectedCard?.gameStatus === 2);
+  const slateLive = games.some((g) => g.gameStatus === 2) || (!slateReady && selectedLive);
+  const refreshSlate = useCallback(() => setSlateTick((n) => n + 1), []);
+  const refreshGame = useCallback(() => setGameTick((n) => n + 1), []);
+  useVisiblePolling(autoRefresh && slateLive, AUTO_REFRESH_MS, refreshSlate);
+  useVisiblePolling(autoRefresh && selectedLive, AUTO_REFRESH_MS, refreshGame);
+
+  const hasPendingFinals = [...finalGameIds].some((id) => typeof publishedGameIds === "string" || !publishedGameIds.has(id));
+  const recheckPendingFinals = useCallback(() => checkPublication("poll"), [checkPublication]);
+  useVisiblePolling(autoRefresh && hasPendingFinals, PUBLICATION_REFRESH_MS, recheckPendingFinals);
 
   return (
     <div className="flex flex-col gap-4" data-testid="live-tonight">
@@ -225,7 +297,10 @@ export function LiveTonightPage(): JSX.Element {
           >
             Refresh
           </button>
-          <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+          <label
+            className="flex items-center gap-1.5 text-xs text-zinc-400"
+            title="Live scores refresh every 30 seconds. Pending Film Room availability refreshes every two minutes."
+          >
             <input
               type="checkbox"
               data-testid="live-auto-refresh"
@@ -233,7 +308,7 @@ export function LiveTonightPage(): JSX.Element {
               onChange={(e) => setAutoRefresh(e.target.checked)}
               className="accent-amber-400"
             />
-            Auto-refresh (30s)
+            Auto-refresh
           </label>
         </div>
       </header>
@@ -256,18 +331,25 @@ export function LiveTonightPage(): JSX.Element {
               No live or recent games are available right now.
             </div>
           ) : (
-            <Scoreboard games={games} selectedId={selectedId} onSelect={(id) => update({ game: id, team: undefined })} />
+            <Scoreboard
+              games={games}
+              publishedGameIds={publishedGameIds}
+              selectedId={selectedId}
+              onSelect={(id) => update({ game: id, team: undefined })}
+            />
           )}
           <Inspector
             state={gameState}
             selectedId={selectedId}
             card={selectedCard}
+            publishedEntry={selectedCard === null ? index?.games.find((game) => game.gameId === selectedId) : undefined}
+            publishedGameIds={publishedGameIds}
             split={split}
             team={search.team}
-            priors={priors ?? LEAGUE_AVG_ZONE_FG}
+            priors={priors}
             onTeam={(team) => update({ team }, true)}
             onSplit={(s) => update({ split: s === "all" ? undefined : s }, true)}
-            onRetry={() => setGameTick((n) => n + 1)}
+            onRetry={refreshGame}
           />
         </>
       )}
@@ -334,10 +416,12 @@ function StatusBadge({ status }: { status: LiveScoreboardGame["gameStatus"] }) {
 
 function Scoreboard({
   games,
+  publishedGameIds,
   selectedId,
   onSelect,
 }: {
   games: readonly LiveScoreboardGame[];
+  publishedGameIds: PublishedGameIds;
   selectedId: string | null;
   onSelect: (gameId: string) => void;
 }) {
@@ -346,38 +430,78 @@ function Scoreboard({
       {games.map((g) => {
         const active = g.gameId === selectedId;
         return (
-          <button
+          <div
             key={g.gameId}
-            type="button"
-            data-testid={`live-game-card-${g.gameId}`}
-            aria-pressed={active}
-            onClick={() => onSelect(g.gameId)}
-            className={`card min-w-0 px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
+            className={`card flex min-w-0 flex-col transition-colors ${
               active ? "border-amber-400/70 bg-amber-400/5" : "hover:border-zinc-600"
             }`}
           >
-            <div className="flex items-center justify-between gap-1">
-              <StatusBadge status={g.gameStatus} />
-              <span className="truncate text-[10px] text-zinc-500">{g.gameStatus === 3 ? g.gameDate : g.gameStatusText}</span>
-            </div>
-            <div className="mt-1.5 flex flex-col gap-0.5 font-mono text-sm tabular-nums">
-              {[g.awayTeam, g.homeTeam].map((t, i) => (
-                <div key={t.teamId} className="flex items-baseline justify-between gap-2">
-                  <span className="text-zinc-200">
-                    {i === 1 && <span className="mr-0.5 text-zinc-500">@</span>}
-                    {t.teamTricode}
+            <button
+              type="button"
+              data-testid={`live-game-card-${g.gameId}`}
+              aria-pressed={active}
+              onClick={() => onSelect(g.gameId)}
+              className="flex grow flex-col rounded-xl px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:outline-sky-400"
+            >
+              <span className="flex items-center justify-between gap-1">
+                <StatusBadge status={g.gameStatus} />
+                <span className="truncate text-[10px] text-zinc-500">{g.gameStatus === 3 ? g.gameDate : g.gameStatusText}</span>
+              </span>
+              <span className="mt-1.5 flex flex-col gap-0.5 font-mono text-sm tabular-nums">
+                {[g.awayTeam, g.homeTeam].map((t, i) => (
+                  <span key={t.teamId} className="flex items-baseline justify-between gap-2">
+                    <span className="text-zinc-200">
+                      {i === 1 && <span className="mr-0.5 text-zinc-500">@</span>}
+                      {t.teamTricode}
+                    </span>
+                    <span className="text-zinc-50">{g.gameStatus === 1 ? "" : t.score}</span>
                   </span>
-                  <span className="text-zinc-50">{g.gameStatus === 1 ? "" : t.score}</span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </span>
+              {g.gameStatus === 3 && <span className="mt-1 block truncate text-[10px] text-zinc-500">{g.gameStatusText}</span>}
+            </button>
             {g.gameStatus === 3 && (
-              <div className="mt-1 truncate text-[10px] text-zinc-500">{g.gameStatusText}</div>
+              <div className="grid min-h-12 border-t border-zinc-800 sm:min-h-0">
+                <FinalGameFilmRoom game={g} publishedGameIds={publishedGameIds} />
+              </div>
             )}
-          </button>
+          </div>
         );
       })}
     </div>
+  );
+}
+
+function FinalGameFilmRoom({
+  game,
+  publishedGameIds,
+}: {
+  game: LiveScoreboardGame | ProvisionalLiveGame | GameIndexEntry;
+  publishedGameIds: PublishedGameIds;
+}) {
+  if (typeof publishedGameIds !== "string" && publishedGameIds.has(game.gameId)) {
+    const away = "awayTeam" in game ? game.awayTeam.teamTricode : game.away.tricode;
+    const home = "homeTeam" in game ? game.homeTeam.teamTricode : game.home.tricode;
+    return (
+      <Link
+        to="/game/$gameId"
+        params={{ gameId: game.gameId }}
+        aria-label={`Open Film Room for ${away} at ${home}`}
+        data-testid={`live-film-room-link-${game.gameId}`}
+        className="block rounded-b-xl px-2.5 py-2 text-xs font-medium text-amber-300 hover:bg-amber-400/10 hover:underline focus-visible:outline-2 focus-visible:outline-sky-400"
+      >
+        Open Film Room
+      </Link>
+    );
+  }
+  return (
+    <p data-testid={`live-film-room-status-${game.gameId}`} className="px-2.5 py-2 text-xs text-zinc-400">
+      {publishedGameIds === "checking"
+        ? "Checking Film Room…"
+        : publishedGameIds === "unavailable"
+          ? "Film Room status unavailable"
+          : "Film Room pending publication"}
+    </p>
   );
 }
 
@@ -387,6 +511,8 @@ function Inspector(props: {
   state: GameState;
   selectedId: string | null;
   card: LiveScoreboardGame | null;
+  publishedEntry: GameIndexEntry | undefined;
+  publishedGameIds: PublishedGameIds;
   split: Split;
   team: Side | undefined;
   priors: Priors;
@@ -394,40 +520,52 @@ function Inspector(props: {
   onSplit: (split: Split) => void;
   onRetry: () => void;
 }) {
-  const { state, selectedId, card } = props;
+  const { state, selectedId, card, publishedEntry, publishedGameIds } = props;
   if (state.status === "idle") return null;
   if (state.status === "loading" || (selectedId !== null && state.gameId !== selectedId)) {
     return <div data-testid="live-inspector-loading" className="card h-64 animate-pulse" role="status" aria-label="Loading game" />;
   }
-  if (state.status === "not_started") {
-    const tip = card ? formatTipoff(card.gameTimeUTC) : null;
+  if (state.status === "not_started" && card && card.gameStatus !== 3) {
+    const tip = formatTipoff(card.gameTimeUTC);
     return (
       <div data-testid="live-tipoff-pending" className="card p-5 text-center">
         <h2 className="text-base font-semibold text-zinc-100">Tip-off pending</h2>
         <p className="mt-1 text-sm text-zinc-400">
-          {card ? `${card.awayTeam.teamTricode} @ ${card.homeTeam.teamTricode}` : `Game ${state.gameId}`}
-          {card && card.gameStatus === 1 && card.gameStatusText ? ` · ${card.gameStatusText}` : ""}
+          {card.awayTeam.teamTricode} @ {card.homeTeam.teamTricode}
+          {card.gameStatus === 1 && card.gameStatusText ? ` · ${card.gameStatusText}` : ""}
           {tip ? ` · ${tip}` : ""}
         </p>
         <p className="mt-1 text-xs text-zinc-500">Play-by-play appears here once the game starts.</p>
       </div>
     );
   }
-  if (state.status === "error") {
+  if (state.status === "error" || state.status === "not_started") {
     return (
       <div data-testid="live-inspector-error" role="alert" className="card border-rose-500/40 p-4 text-sm">
         <p className="text-rose-200">Couldn&apos;t load this game from the NBA Live CDN.</p>
-        <button
-          type="button"
-          onClick={props.onRetry}
-          className="mt-2 rounded-md bg-amber-400/15 px-3 py-1 text-xs font-medium text-amber-200 ring-1 ring-amber-400/50"
-        >
-          Retry
-        </button>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={props.onRetry}
+            className="rounded-md bg-amber-400/15 px-3 py-1 text-xs font-medium text-amber-200 ring-1 ring-amber-400/50"
+          >
+            Retry
+          </button>
+          {publishedEntry && <FinalGameFilmRoom game={publishedEntry} publishedGameIds={publishedGameIds} />}
+        </div>
       </div>
     );
   }
-  return <GameInspector {...props} game={state.game} />;
+  return (
+    <>
+      {card === null && state.game.gameStatus === 3 && (
+        <div className="card">
+          <FinalGameFilmRoom game={state.game} publishedGameIds={props.publishedGameIds} />
+        </div>
+      )}
+      <GameInspector {...props} game={state.game} />
+    </>
+  );
 }
 
 function GameInspector({
@@ -542,11 +680,7 @@ function CollapseBanner({ game }: { game: ProvisionalLiveGame }) {
         <span className="mr-1.5 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-200 ring-1 ring-rose-400/40">
           Provisional collapse
         </span>
-        {peak} and lost · <span className="font-mono">{c.swingMargin}</span>-point swing ·{" "}
-        <Link to="/" className="text-amber-300 underline underline-offset-2 hover:text-amber-200">
-          Check the Collapse Explorer
-        </Link>{" "}
-        after the nightly AI Film Room bake.
+        {peak} and lost · <span className="font-mono">{c.swingMargin}</span>-point swing
       </div>
     );
   }

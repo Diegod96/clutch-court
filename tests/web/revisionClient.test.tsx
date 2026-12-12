@@ -127,6 +127,35 @@ describe("RevisionClient.loadIndex", () => {
     expect(urls(f.calls)).toEqual(["/manifest.json", indexUrl("rev-a"), "/manifest.json", indexUrl("rev-b")]);
   });
 
+  it.each(["rev-c", "rev-b", "rev-d"])("rechecks a delayed index after game recovery when the manifest now says %s", async (latest) => {
+    const started = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<Reply>();
+    const f = fakeFetch({
+      "/manifest.json": sequence(["rev-a", "rev-b", "rev-c", latest]),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+      [indexUrl("rev-b")]: () => {
+        started.resolve();
+        return delayed.promise;
+      },
+      [indexUrl("rev-c")]: () => json(indexFor("rev-c")),
+      [indexUrl("rev-d")]: () => json(indexFor("rev-d")),
+      [gameUrl("rev-a", G1)]: notFound,
+      [gameUrl("rev-c", G1)]: () => json(BUNDLE_110),
+    });
+    const c = client(f.fn);
+    await c.loadIndex();
+    const refresh = c.loadIndex({ force: true });
+    await started.promise;
+    expect((await c.loadGame(G1))?.manifest.revision).toBe("rev-c");
+    const changes: string[] = [];
+    c.subscribe(({ index }) => changes.push(index.revision));
+    delayed.resolve(json(indexFor("rev-b")));
+    expect((await refresh).index.revision).toBe(latest);
+    expect(c.getActiveRevision()).toBe(latest);
+    expect(changes).toEqual(latest === "rev-c" ? [] : [latest]);
+    expect(urls(f.calls).filter((url) => url === "/manifest.json")).toHaveLength(4);
+  });
+
   it("dedupes concurrent loads into one manifest + index fetch", async () => {
     const f = fakeFetch({
       "/manifest.json": () => json(manifestFor("rev-a")),

@@ -69,6 +69,17 @@ pnpm showcase:capture
 
 Copy `.env.example` to `.env` if you want to run the live nightly bake or deploy to Cloudflare. Offline tests and local fixture development need no API keys.
 
+### Optional AI diagnoses
+
+Film Room can show deterministic collapse findings with verified play citations when a game has no published AI diagnosis. When no finding meets its evidence threshold, Film Room shows **Insufficient Evidence**.
+
+- To enable Anthropic or OpenAI in the nightly bake, set the corresponding GitHub Actions repository secret, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Set both to enable both providers. A provider appears in Film Room when it has a result with findings for that game, and any deterministic fallback is labeled.
+- For a local bake, export the same variables in the shell that runs `pnpm bake`. Use `CLUTCHCOURT_ANTHROPIC_MODEL` or `CLUTCHCOURT_OPENAI_MODEL` to override the default model for the corresponding provider.
+- The nightly bake defaults to **50 provider calls total per run**, shared across providers. Initial requests and repair attempts each count toward the cap. Cache hits and games without findings use zero calls. Set `max_ai_calls` when dispatching the workflow or pass `--max-ai-calls=N` locally. A cap of zero allows cache reuse without new requests.
+- Use the workflow's `no_ai` input or the CLI's `--no-ai` flag to skip provider calls and the diagnosis cache. Film Room still shows play-linked dossier findings wherever the bake found evidence.
+
+**Migrating older local fixtures.** Scripted examples now use distinct model IDs. Earlier fixtures, including `2026-12-02-5fdec75a`, used real provider IDs. If you reused those fixtures in a local provider bake, start with a new `--ai-cache` file and a fresh `--out` directory. Omit any `--prev-*` inputs pointing to those fixtures, since they can repopulate the cache. Keep unrelated provider caches and live publication history intact.
+
 ## Data sources and attribution
 
 - SportsDataverse `hoopR-nba-stats-data` Parquet releases on [`sportsdataverse/sportsdataverse-data`](https://github.com/sportsdataverse/sportsdataverse-data/releases) (`nba_stats_pbp`, `nba_stats_game_lineups`, `nba_stats_possessions`), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

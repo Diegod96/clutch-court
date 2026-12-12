@@ -19,7 +19,7 @@ import {
   stringifyRawSearch,
 } from "../shared/schemas.js";
 import { defaultRevisionClient, type RevisionClient } from "./data/revisionClient.js";
-import { CollapseExplorerPage } from "./routes/index.js";
+import { CollapseExplorerPage, type CollapseExplorerSearch, CollapseExplorerSearchSchema } from "./routes/index.js";
 
 export const REPO_URL = "https://github.com/Diegod96/clutch-court";
 const DATA_URL = "https://github.com/sportsdataverse/sportsdataverse-data";
@@ -221,6 +221,7 @@ export function createAppRouter(client: RevisionClient = defaultRevisionClient, 
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/",
+    validateSearch: (search: CollapseExplorerSearch & SearchSchemaInput) => CollapseExplorerSearchSchema.parse(search),
     component: CollapseExplorerPage,
   });
 

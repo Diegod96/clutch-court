@@ -10,6 +10,7 @@ import type {
   ShotZone,
   TemplateId,
 } from "../../shared/schemas.js";
+import { DOSSIER_BASELINE_LABEL } from "../../shared/diagnosisClaims.js";
 import { FALLBACK_LEAGUE_ZONE_FG, HALF_COURT_ZONES, type HalfCourtZone } from "../../shared/hexbin.js";
 
 export { HALF_COURT_ZONES, type HalfCourtZone };
@@ -183,10 +184,10 @@ export function getCollapseScopeLabel(bundle: GameBundle): string {
 }
 
 const FALLBACK_LABELS: Record<NonNullable<PublishedDiagnosis["fallbackReason"]>, string> = {
-  PROVIDER_ERROR: "Provider error: showing the deterministic fallback",
-  PROVIDER_REFUSAL: "Provider declined: showing the deterministic fallback",
-  VALIDATION_EXHAUSTED: "Model output failed validation: showing the deterministic fallback",
-  BUDGET_DEFERRED: "AI budget deferred: showing the deterministic fallback",
+  PROVIDER_ERROR: "Provider error · Deterministic fallback",
+  PROVIDER_REFUSAL: "Provider declined · Deterministic fallback",
+  VALIDATION_EXHAUSTED: "Model output failed validation · Deterministic fallback applied",
+  BUDGET_DEFERRED: "AI budget deferred · Deterministic fallback applied",
 };
 
 export function getFallbackReasonLabel(reason: PublishedDiagnosis["fallbackReason"]): string | null {
@@ -222,11 +223,11 @@ interface SwingVars {
 const RATE_PROSE: Record<Exclude<FindingId, "lineup_stint_swing">, Record<TemplateId, (v: RateVars) => string>> = {
   rim_share_drop: {
     primary_driver: (v) =>
-      `${v.team} stopped getting to the rim: rim attempts fell to ${v.w} of half-court shots (${v.wn}/${v.wd}) in the collapse window, down from ${v.b} (${v.bn}/${v.bd}) before it, a ${v.pts}-point drop.`,
+      `${v.team} stopped getting to the rim: rim attempts fell to ${v.w} of half-court shots (${v.wn}/${v.wd}) in the collapse window, down from ${v.b} (${v.bn}/${v.bd}) in ${DOSSIER_BASELINE_LABEL}, a ${v.pts}-point drop.`,
     compounding_factor: (v) =>
-      `${v.team}'s rim share also sank to ${v.w} (${v.wn}/${v.wd}) from ${v.b} (${v.bn}/${v.bd}), ${v.pts} points lower than before the lead peaked.`,
+      `${v.team}'s rim share sank to ${v.w} (${v.wn}/${v.wd}), ${v.pts} points below its ${DOSSIER_BASELINE_LABEL} share of ${v.b} (${v.bn}/${v.bd}).`,
     turning_point: (v) =>
-      `The shot diet turned when ${v.team} left the paint: only ${v.wn} of ${v.wd} half-court attempts came at the rim (${v.w}), against ${v.b} earlier.`,
+      `The shot diet turned when ${v.team} left the paint: only ${v.wn} of ${v.wd} half-court attempts came at the rim (${v.w}), against ${v.b} in ${DOSSIER_BASELINE_LABEL}.`,
   },
   midrange_surge: {
     primary_driver: (v) =>

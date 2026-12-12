@@ -1,5 +1,5 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   BakedShot,
   FindingId,
@@ -23,6 +23,7 @@ import { HalfCourtSvg } from "../components/HalfCourtSvg.js";
 import { MarginStintTimeline } from "../components/MarginStintTimeline.js";
 import { PlayList } from "../components/PlayList.js";
 import { ShotDietSlope } from "../components/ShotDietSlope.js";
+import { getDiagnosisView } from "../data/diagnosis.js";
 import { GameNotFoundError, SkewExhaustedError } from "../data/revisionClient.js";
 import { formatSigned, type HalfCourtZone } from "../data/templates.js";
 import { useRevisionClient } from "../router.js";
@@ -37,6 +38,13 @@ type LoadState =
   | { status: "ready"; bundle: GameBundle; manifest: Manifest; leagueZoneFg: Record<HalfCourtZone, number> | undefined }
   | { status: "not_found"; gameId: string; revision: string }
   | { status: "error"; message: string; skew: boolean };
+
+type LoadedGame = {
+  gameId: string;
+  revision: string | null;
+  reloadToken: number;
+  state: Exclude<LoadState, { status: "loading" }>;
+};
 
 type Plays = readonly FoldedPlay[];
 
@@ -91,43 +99,58 @@ const PRESET_LABELS: Record<WindowPreset, string> = {
 export function FilmRoomPage() {
   const { gameId } = routeApi.useParams();
   const client = useRevisionClient();
-  const [state, setState] = useState<LoadState>({ status: "loading" });
+  const subscribe = useCallback((onChange: () => void) => client.subscribe(onChange), [client]);
+  const getRevision = useCallback(() => client.getActiveRevision(), [client]);
+  const revision = useSyncExternalStore(subscribe, getRevision);
+  const [loaded, setLoaded] = useState<LoadedGame | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setState({ status: "loading" });
-    client
-      .loadGame(gameId, { signal: controller.signal })
-      .then(async (result) => {
-        // null → superseded by a newer request.
-        if (result === null || controller.signal.aborted) return;
-        // Optional season priors for the zone shading: a miss never moves the pinned revision (no skew recovery)
-        // and degrades to the static fallback, so legacy Slice 1 revisions render unchanged.
-        const baselines = await client
-          .loadBaselines({ signal: controller.signal, recoverSkew: false })
-          .catch(() => null);
-        if (controller.signal.aborted) return;
-        const leagueZoneFg =
-          baselines?.revision === result.manifest.revision ? baselines.leagueZonePriors : undefined;
-        setState({ status: "ready", bundle: result.bundle, manifest: result.manifest, leagueZoneFg });
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
+    let active: { controller: AbortController; revision: string | null } | undefined;
+    const load = (initialRevision: string | null) => {
+      active?.controller.abort();
+      const request = { controller: new AbortController(), revision: initialRevision };
+      active = request;
+      const { signal } = request.controller;
+      const save = (state: LoadedGame["state"]) => {
+        if (signal.aborted || request.revision !== client.getActiveRevision()) return;
+        setLoaded({ gameId, revision: request.revision, reloadToken, state });
+      };
+
+      setLoaded(null);
+      void client.loadGame(gameId, { signal }).then(async (result) => {
+        if (!result || signal.aborted || result.manifest.revision !== request.revision) return;
+        const baselines = await client.loadBaselines({ signal, recoverSkew: false }).catch(() => null);
+        const leagueZoneFg = baselines?.revision === result.manifest.revision ? baselines.leagueZonePriors : undefined;
+        save({ status: "ready", bundle: result.bundle, manifest: result.manifest, leagueZoneFg });
+      }).catch((err: unknown) => {
         if (err instanceof GameNotFoundError) {
-          setState({ status: "not_found", gameId: err.gameId, revision: err.revision });
-        } else {
-          setState({
-            status: "error",
-            message: err instanceof Error ? err.message : String(err),
-            skew: err instanceof SkewExhaustedError,
-          });
+          if (err.revision === request.revision) save({ status: "not_found", gameId: err.gameId, revision: err.revision });
+          return;
         }
+        save({ status: "error", message: err instanceof Error ? err.message : String(err), skew: err instanceof SkewExhaustedError });
       });
-    return () => controller.abort();
+    };
+
+    const unsubscribe = client.subscribe(({ manifest }, gameLoadSignal) => {
+      // Let a game load finish its own bounded skew recovery.
+      if (active && (active.controller.signal === gameLoadSignal || active.revision === null)) {
+        active.revision = manifest.revision;
+      } else {
+        load(manifest.revision);
+      }
+    });
+    load(client.getActiveRevision());
+    return () => {
+      unsubscribe();
+      active?.controller.abort();
+    };
   }, [client, gameId, reloadToken]);
 
   const retry = useCallback(() => setReloadToken((n) => n + 1), []);
+  const state: LoadState = loaded?.gameId === gameId && loaded.revision === revision && loaded.reloadToken === reloadToken
+    ? loaded.state
+    : { status: "loading" };
 
   if (state.status === "loading") {
     return (
@@ -225,29 +248,32 @@ function FilmRoom({
     () => sliceWindowPlays(plays, activeRange[0], activeRange[1]),
     [plays, activeRange],
   );
-  const activeWindowShots = useMemo(() => {
-    const actionSet = new Set(windowPlays.map((p) => p.actionNumber));
-    return bundle.shots.filter((s) => s.teamId === focusTeamId && actionSet.has(s.actionNumber));
-  }, [bundle.shots, windowPlays, focusTeamId]);
+  const visiblePlayActions = useMemo(() => new Set(windowPlays.map((p) => p.actionNumber)), [windowPlays]);
+  const activeWindowShots = useMemo(
+    () => bundle.shots.filter((s) => s.teamId === focusTeamId && visiblePlayActions.has(s.actionNumber)),
+    [bundle.shots, visiblePlayActions, focusTeamId],
+  );
   const q1ToQ3Shots = useMemo(
     () => bundle.shots.filter((s) => s.teamId === focusTeamId && s.period <= 3),
     [bundle.shots, focusTeamId],
   );
 
-  const provider: Provider = search.provider;
-  const diagnosis = bundle.diagnoses.find((d) => d.provider === provider) ?? bundle.diagnoses[0];
-  const claims: readonly PublishedClaim[] = diagnosis?.status === "diagnosed" ? diagnosis.claims : [];
-  const activeClaim: PublishedClaim | undefined =
-    claims.find((c) => c.findingId === search.claim) ?? claims[0];
+  const diagnosisView = useMemo(() => getDiagnosisView(bundle, search.provider), [bundle, search.provider]);
+  const { activeDiagnosis, claims } = diagnosisView;
+  const requestedPlay = search.play !== undefined && visiblePlayActions.has(search.play) ? search.play : undefined;
+  const requestedClaim = claims.find((c) => c.findingId === search.claim);
+  const visibleCitation = (claim: PublishedClaim | undefined) =>
+    claim?.exampleActionNumbers.find((an) => visiblePlayActions.has(an));
+  const preferredCitation = visibleCitation(requestedClaim);
+  const visibleClaim = requestedPlay === undefined && preferredCitation === undefined
+    ? claims.find((claim) => visibleCitation(claim) !== undefined)
+    : undefined;
+  const activeClaim = requestedClaim ?? visibleClaim ?? claims[0];
   const effectiveClaim: FindingId | undefined = activeClaim?.findingId;
   const citedActionNumbers: readonly number[] = activeClaim?.exampleActionNumbers ?? [];
 
-  const playActions = useMemo(() => new Set(plays.map((p) => p.actionNumber)), [plays]);
-  const firstCited = citedActionNumbers.find((an) => playActions.has(an));
   const activePlayActionNumber: number | null =
-    search.play !== undefined && playActions.has(search.play)
-      ? search.play
-      : (firstCited ?? windowPlays[0]?.actionNumber ?? null);
+    requestedPlay ?? preferredCitation ?? visibleCitation(visibleClaim) ?? windowPlays[0]?.actionNumber ?? null;
 
   const shotActions = useMemo(() => new Set(bundle.shots.map((s: BakedShot) => s.actionNumber)), [bundle.shots]);
   const activePlayIsNonShot = activePlayActionNumber !== null && !shotActions.has(activePlayActionNumber);
@@ -289,7 +315,7 @@ function FilmRoom({
     updateSearch({ range: rangeParam(next) });
   };
 
-  const onSelectPlay = (actionNumber: number) => selectWithExpansion(actionNumber);
+  const onSelectPlay = (actionNumber: number) => selectWithExpansion(actionNumber, { claim: effectiveClaim });
 
   const onSelectClaim = (findingId: FindingId) => {
     const first = claims.find((c) => c.findingId === findingId)?.exampleActionNumbers[0];
@@ -320,7 +346,7 @@ function FilmRoom({
     claim: effectiveClaim,
     play: activePlayActionNumber ?? undefined,
     range: rangeParam(activeRange),
-    provider,
+    provider: activeDiagnosis?.provider,
   });
   const deepLinkPath = `/game/${bundle.gameId}${deepLinkSearch}`;
   const deepLinkUrl = typeof window === "undefined" ? deepLinkPath : `${window.location.origin}${deepLinkPath}`;
@@ -414,7 +440,7 @@ function FilmRoom({
         <section className="card p-4">
           <DiagnosisPanel
             bundle={bundle}
-            provider={provider}
+            view={diagnosisView}
             activeClaim={effectiveClaim}
             activePlayActionNumber={activePlayActionNumber}
             brushDiffersFromScope={brushDiffersFromScope}

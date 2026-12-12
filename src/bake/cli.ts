@@ -1,9 +1,9 @@
-// Bake CLI: `pnpm bake --fixtures|--live [--no-ai] [--max-ai-calls=N] [--allow-regressions=a,b] [--out=dir]
+// Bake CLI: `pnpm bake --fixtures|--live [--season=YYYY] [--no-ai] [--max-ai-calls=N] [--allow-regressions=a,b] [--out=dir]
 //   [--prev-manifest=path|url] [--prev-origin=url] [--prev-dir=dir] [--fixture-dirs=a,b] [--ai-cache=path] [--live-cache-dir=dir]`
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type GameBundle,
@@ -21,17 +21,27 @@ import {
 import { BASELINE_VERSION } from "../shared/hexbin.js";
 import { type AiBudget, diagnoseGameBundle, loadDiagnosisCache, saveDiagnosisCache, seedCacheFromBundles } from "./ai/cache.js";
 import { PROMPT_VERSION } from "./ai/graph.js";
-import { configureTracing, createProviderRunner, type StructuredDiagnosisRunner } from "./ai/providers.js";
+import { configureTracing, createConfiguredProviderRunners, type StructuredDiagnosisRunner } from "./ai/providers.js";
 import { type DuckDbBakeResult, gameIndexEntry, runDuckDbBake, SCHEMA_VERSION } from "./duckdb.js";
 import { buildSeasonShotArtifacts } from "./seasonShots.js";
-import { type BakeSources, FIXTURE_GAME_DATES, fetchLiveSources, loadFixtureSources, REPO_ROOT } from "./sources.js";
+import {
+  type BakeSources,
+  DEFAULT_FIXTURE_GAME_DATES,
+  DEFAULT_SEASON,
+  LIVE_UPSTREAM_PREFIX,
+  fetchLiveSources,
+  isSeasonEndYear,
+  liveUpstreamTag,
+  loadFixtureSources,
+  REPO_ROOT,
+} from "./sources.js";
 
 export const MAX_OUTPUT_FILES = 15_000;
 export const MAX_QUARANTINE_RATE = 0.02;
 export const DEFAULT_MAX_AI_CALLS = 50;
 export const DEFAULT_AI_CACHE_PATH = ".cache/clutchcourt/diagnoses.json";
 
-/** Issue #3 plugs its diagnostician in here; without it (or with --no-ai) bundles keep `diagnoses: []`. */
+/** Optional override for the built-in provider diagnostician. */
 export type DiagnoseGameHook = (
   bundle: GameBundle,
   context: { maxAiCallsRemaining: number; noAi: boolean },
@@ -39,6 +49,8 @@ export type DiagnoseGameHook = (
 
 export interface BakeCliOptions {
   mode: "fixtures" | "live";
+  /** Live NBA season ending year (default 2027 for 2026–27). */
+  season?: number;
   /** Custom single-game fixture dirs (fixtures mode). Default: the 4 positive fixtures (and the positive-fixture gate). */
   fixtureDirs?: string[];
   /** Pre-loaded sources (skips loading/downloading). */
@@ -134,6 +146,12 @@ interface RevisionData {
 const isUrl = (s: string) => /^https?:\/\//i.test(s);
 const trimSlash = (s: string) => s.replace(/\/+$/, "");
 
+function assertPreviousOptions(options: BakeCliOptions): void {
+  if ([options.prevOrigin, options.prevDir, options.prevManifest].filter(Boolean).length > 1) {
+    throw new BakeUsageError("choose one of --prev-origin, --prev-dir, or --prev-manifest");
+  }
+}
+
 async function fetchJson(url: string, fetchImpl: typeof fetch): Promise<unknown> {
   const res = await fetchImpl(url);
   if (!res.ok) throw new Error(`GET ${url} -> ${res.status}`);
@@ -159,89 +177,367 @@ async function readOptionalJson(path: string): Promise<unknown> {
   return existsSync(path) ? readJson(path) : undefined;
 }
 
-/**
- * Parses an optional `baselines.json` and loads every team file it lists. Absent -> null (legacy Slice 1).
- * Present -> fail closed on a revision mismatch, corrupt JSON (including literal `null`), or any missing/invalid team file.
- */
-async function loadSeason(rev: string, rawBaselines: unknown, readTeam: (tricode: string) => Promise<unknown>): Promise<SeasonData | null> {
-  if (rawBaselines === undefined) return null;
-  const baselines = SeasonBaselinesSchema.parse(rawBaselines);
-  if (baselines.revision !== rev) throw new Error(`baselines.json revision ${baselines.revision} != ${rev}`);
+async function readPreviousManifest(
+  outDir: string,
+  options: BakeCliOptions,
+  fetchImpl: typeof fetch,
+  expectedLiveTag: string | null,
+): Promise<{ local: Manifest | null; supplied: Manifest | null; previous: Manifest | null }> {
+  let local: Manifest | null = null;
+  let selected: Manifest | null = null;
+  try {
+    const localPath = join(outDir, "manifest.json");
+    if (existsSync(localPath)) local = ManifestSchema.parse(await readJson(localPath));
+
+    if (options.prevManifest) {
+      const raw = isUrl(options.prevManifest)
+        ? await fetchJson(options.prevManifest, fetchImpl)
+        : await readJson(resolve(REPO_ROOT, options.prevManifest));
+      selected = ManifestSchema.parse(raw);
+    } else if (options.prevOrigin) {
+      selected = ManifestSchema.parse(await fetchJson(`${trimSlash(options.prevOrigin)}/manifest.json`, fetchImpl));
+    } else if (options.prevDir) {
+      const path = join(resolve(REPO_ROOT, options.prevDir), "manifest.json");
+      if (!local || existsSync(path)) selected = ManifestSchema.parse(await readJson(path));
+    }
+  } catch (err) {
+    throw new BakeAbortError([`previous manifest unreadable: ${String(err)}`]);
+  }
+
+  for (const [label, manifest] of [["output directory", local], ["previous manifest", selected]] as const) {
+    if (!manifest) continue;
+    for (const revision of [manifest.revision, manifest.previousRevision]) {
+      if (revision !== null && !/^[A-Za-z0-9_-]+$/.test(revision)) {
+        throw new BakeAbortError([`${label} contains an invalid revision name: ${revision}`]);
+      }
+    }
+    const found = manifest.upstreamTag;
+    const compatible = expectedLiveTag ? found === expectedLiveTag : !found.startsWith(LIVE_UPSTREAM_PREFIX);
+    if (!compatible) {
+      throw new BakeAbortError([
+        `${label} has incompatible bake sources (${found}); expected ${expectedLiveTag ?? "fixtures"}. Use a separate --out and previous revision inputs for the same season and mode.`,
+      ]);
+    }
+  }
+  const revisionsDir = join(outDir, "revisions");
+  if (expectedLiveTag && !local && existsSync(revisionsDir) && (await readdir(revisionsDir)).length > 0) {
+    throw new BakeAbortError([`cannot verify the season of existing revisions in ${revisionsDir} without manifest.json. Restore it or use a separate --out.`]);
+  }
+  if (!local || !selected) return { local, supplied: selected, previous: selected ?? local };
+  if (local.revision === selected.revision) {
+    return { local, supplied: selected, previous: selected.previousRevision === null ? local : selected };
+  }
+  // Preserve the newer known history regardless of which source supplied it. An intentional
+  // rollback to the older dataset still goes through Gate 3 and keeps the displaced revision.
+  const localIsSuccessor = local.previousRevision === selected.revision;
+  const selectedIsSuccessor = selected.previousRevision === local.revision;
+  if (localIsSuccessor !== selectedIsSuccessor) {
+    return { local, supplied: selected, previous: localIsSuccessor ? local : selected };
+  }
+  throw new BakeAbortError([
+    `output revision ${local.revision} and supplied previous revision ${selected.revision} have conflicting histories. Use the authoritative history with a separate --out.`,
+  ]);
+}
+
+function readIndex(raw: unknown, rev: string): GameIndex {
+  const index = GameIndexSchema.parse(raw);
+  if (index.revision !== rev) throw new Error(`index.json revision ${index.revision} != ${rev}`);
+  if (new Set(index.games.map((game) => game.gameId)).size !== index.games.length) {
+    throw new Error(`index.json for ${rev} has duplicate game IDs`);
+  }
+  return index;
+}
+
+interface RevisionEvidence {
+  gameIds: Set<string>;
+  teams: Set<string>;
+  modern: boolean;
+  declaredGames: number;
+}
+
+interface RevisionCandidate {
+  index: GameIndex | null;
+  baselines: SeasonBaselines | null;
+  evidence: RevisionEvidence;
+  problems: string[];
+  readArtifact(path: string): Promise<unknown>;
+}
+
+interface RevisionSource {
+  label: string;
+  inspect(rev: string): Promise<RevisionCandidate | null>;
+}
+
+async function artifactInventory(dir: string, problems: string[]): Promise<string[]> {
+  const directory = await pathStat(dir);
+  if (!directory) return [];
+  if (!directory.isDirectory()) {
+    problems.push(`invalid artifact directory ${dir}`);
+    return [];
+  }
+  const entries = await readdir(dir, { withFileTypes: true });
+  if (entries.some((entry) => !entry.isFile())) problems.push(`unexpected non-file artifact in ${dir}`);
+  return entries.map((entry) => entry.name);
+}
+
+async function inspectRevision(
+  rev: string,
+  readArtifact: RevisionCandidate["readArtifact"],
+  readBaselines: () => Promise<unknown>,
+  local?: { games: string[]; teams: string[]; hasBaselines: boolean; problems: string[] },
+): Promise<RevisionCandidate> {
+  const problems = local?.problems ?? [];
+  const evidence: RevisionEvidence = {
+    gameIds: new Set((local?.games ?? []).filter((file) => /^\d{10}\.json$/i.test(file)).map((file) => file.slice(0, -5))),
+    teams: new Set((local?.teams ?? []).filter((file) => /^[A-Z]{2,4}\.json$/i.test(file)).map((file) => file.slice(0, -5).toUpperCase())),
+    modern: Boolean(local?.hasBaselines || local?.teams.length),
+    declaredGames: 0,
+  };
+  let index: GameIndex | null = null;
+  let baselines: SeasonBaselines | null = null;
+  try {
+    index = readIndex(await readArtifact("index.json"), rev);
+    for (const game of index.games) evidence.gameIds.add(game.gameId);
+  } catch (err) {
+    problems.push(`index.json: ${String(err)}`);
+  }
+  try {
+    const raw = await readBaselines();
+    if (raw !== undefined) {
+      evidence.modern = true;
+      const parsed = SeasonBaselinesSchema.parse(raw);
+      if (parsed.revision !== rev) throw new Error(`revision ${parsed.revision} != ${rev}`);
+      baselines = parsed;
+      evidence.declaredGames = baselines.gameCount;
+      for (const team of baselines.teams) evidence.teams.add(team.tricode);
+    }
+  } catch (err) {
+    problems.push(`baselines.json: ${String(err)}`);
+  }
+  if (baselines && index && baselines.gameCount !== index.games.length) {
+    problems.push(`baselines.json gameCount ${baselines.gameCount} != indexed game count ${index.games.length}`);
+  }
+  if (local) {
+    const indexedGames = index?.games.map((game) => `${game.gameId}.json`) ?? [];
+    const indexedTeams = baselines?.teams.map((team) => `${team.tricode}.json`) ?? [];
+    for (const [name, actual, expected] of [["games", local.games, indexedGames], ["teams", local.teams, indexedTeams]] as const) {
+      if (actual.length !== expected.length || !expected.every((file) => actual.includes(file))) {
+        problems.push(`${name}/ inventory does not match revision metadata`);
+      }
+    }
+  }
+  return { index, baselines, evidence, problems, readArtifact };
+}
+
+async function inspectRevisionDir(dir: string, rev: string): Promise<RevisionCandidate | null> {
+  if (!(await pathStat(dir))) return null;
+  if (basename(resolveOutputPath(dir)) !== rev) throw new Error(`incorrect revision directory spelling: ${dir}`);
+  const entries = await readdir(dir, { withFileTypes: true });
+  assertEntrySpellings(dir, entries.map((entry) => entry.name), ["index.json", "games", "baselines.json", "teams"]);
+  const problems: string[] = [];
+  const games = await artifactInventory(join(dir, "games"), problems);
+  const teams = await artifactInventory(join(dir, "teams"), problems);
+  const hasBaselines = entries.some((entry) => entry.name === "baselines.json");
+  return inspectRevision(rev, (path) => readJson(join(dir, path)), () => readOptionalJson(join(dir, "baselines.json")),
+    { games, teams, hasBaselines, problems });
+}
+
+async function materializeRevision(rev: string, candidate: RevisionCandidate): Promise<RevisionData> {
+  const { index, baselines, problems, readArtifact } = candidate;
+  if (!index || problems.length > 0) throw new Error(problems.join(". ") || "index.json is missing");
+  const games: GameBundle[] = [];
+  for (const g of index.games) {
+    const b = GameBundleSchema.parse(await readArtifact(`games/${g.gameId}.json`));
+    if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
+    if (stableStringify(g) !== stableStringify(gameIndexEntry(b))) {
+      throw new Error(`index entry for ${g.gameId} disagrees with its game bundle`);
+    }
+    games.push(b);
+  }
   const teams: TeamShotProfile[] = [];
-  for (const t of baselines.teams) {
-    const profile = TeamShotProfileSchema.parse(await readTeam(t.tricode));
+  for (const t of baselines?.teams ?? []) {
+    const profile = TeamShotProfileSchema.parse(await readArtifact(`teams/${t.tricode}.json`));
     if (profile.revision !== rev || profile.tricode !== t.tricode || profile.teamId !== t.teamId) {
       throw new Error(`teams/${t.tricode}.json has revision ${profile.revision} tricode ${profile.tricode} teamId ${profile.teamId}`);
     }
     teams.push(profile);
   }
-  return { baselines, teams };
+  return { revision: rev, index, games, season: baselines ? { baselines, teams } : null };
 }
 
-interface RevisionSource {
-  label: string;
-  load(rev: string): Promise<RevisionData | null>;
+async function readRevisionDir(dir: string, rev: string): Promise<RevisionData | null> {
+  const candidate = await inspectRevisionDir(dir, rev);
+  return candidate ? materializeRevision(rev, candidate) : null;
 }
 
 const dirSource = (root: string): RevisionSource => ({
   label: root,
-  async load(rev) {
-    const dir = join(root, "revisions", rev);
-    if (!existsSync(join(dir, "index.json"))) return null;
-    const index = GameIndexSchema.parse(await readJson(join(dir, "index.json")));
-    const games: GameBundle[] = [];
-    for (const g of index.games) {
-      const b = GameBundleSchema.parse(await readJson(join(dir, "games", `${g.gameId}.json`)));
-      if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
-      games.push(b);
-    }
-    const season = await loadSeason(rev, await readOptionalJson(join(dir, "baselines.json")), (tri) =>
-      readJson(join(dir, "teams", `${tri}.json`)),
-    );
-    return { revision: rev, index, games, season };
-  },
+  inspect: (rev) => inspectRevisionDir(join(root, "revisions", rev), rev),
 });
 
-const httpSource = (origin: string, fetchImpl: typeof fetch): RevisionSource => ({
-  label: origin,
-  async load(rev) {
-    const base = `${trimSlash(origin)}/revisions/${encodeURIComponent(rev)}`;
-    const index = GameIndexSchema.parse(await fetchJson(`${base}/index.json`, fetchImpl));
-    const games: GameBundle[] = [];
-    for (const g of index.games) {
-      const b = GameBundleSchema.parse(await fetchJson(`${base}/games/${g.gameId}.json`, fetchImpl));
-      if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
-      games.push(b);
-    }
-    const season = await loadSeason(rev, await fetchOptionalJson(`${base}/baselines.json`, fetchImpl), (tri) =>
-      fetchJson(`${base}/teams/${encodeURIComponent(tri)}.json`, fetchImpl),
-    );
-    return { revision: rev, index, games, season };
-  },
-});
-
-async function loadRevision(
-  rev: string,
-  sources: readonly RevisionSource[],
-  log: (m: string) => void,
-): Promise<{ data: RevisionData; fromLocal: boolean } | null> {
-  for (let i = 0; i < sources.length; i++) {
-    const s = sources[i];
-    if (!s) continue;
-    try {
-      const data = await s.load(rev);
-      if (data) {
-        if (data.index.revision !== rev) throw new Error(`index.json revision ${data.index.revision} != ${rev}`);
-        return { data, fromLocal: i === 0 };
+function httpSource(origin: string, fetchImpl: typeof fetch): RevisionSource {
+  return {
+    label: origin,
+    async inspect(rev: string) {
+      const base = `${trimSlash(origin)}/revisions/${encodeURIComponent(rev)}`;
+      const candidate = await inspectRevision(rev, (path) => fetchJson(`${base}/${path}`, fetchImpl),
+        () => fetchOptionalJson(`${base}/baselines.json`, fetchImpl));
+      // Static origins lack a directory listing. If baselines are absent, check the team
+      // tricodes provided by the index before treating the origin as a legacy revision.
+      if (candidate.index && !candidate.evidence.modern && candidate.problems.length === 0) {
+        const teams = new Set(candidate.index.games.flatMap(({ home, away }) => [home.tricode, away.tricode]));
+        for (const team of teams) {
+          const path = `teams/${encodeURIComponent(team)}.json`;
+          try {
+            if (await fetchOptionalJson(`${base}/${path}`, fetchImpl) !== undefined) {
+              candidate.evidence.teams.add(team);
+              candidate.evidence.modern = true;
+            }
+          } catch (err) {
+            candidate.problems.push(`${path}: ${String(err)}`);
+          }
+        }
       }
-    } catch (err) {
-      log(`revision ${rev} not restorable from ${s.label}: ${String(err)}`);
-    }
+      return candidate;
+    },
+  };
+}
+
+function preservationProblem(
+  evidence: RevisionEvidence,
+  index: GameIndex | null,
+  baselines: SeasonBaselines | null,
+  checkDeclaredCount = true,
+): string | null {
+  const games = new Set(index?.games.map((game) => game.gameId));
+  const teams = new Set(baselines?.teams.map((team) => team.tricode));
+  const missingGames = [...evidence.gameIds].filter((game) => !games.has(game));
+  if (missingGames.length) return `would discard known games ${missingGames.join(", ")}`;
+  const missingTeams = [...evidence.teams].filter((team) => !teams.has(team));
+  if (missingTeams.length) return `would discard known team profiles ${missingTeams.join(", ")}`;
+  if (evidence.modern && !baselines) return "would discard known season artifacts";
+  if (checkDeclaredCount && games.size < evidence.declaredGames) {
+    return `would retain ${games.size} of at least ${evidence.declaredGames} declared games`;
   }
   return null;
 }
 
+async function reviewRevision(rev: string, sources: readonly RevisionSource[]) {
+  const evidence: RevisionEvidence = { gameIds: new Set(), teams: new Set(), modern: false, declaredGames: 0 };
+  const candidates = new Map<RevisionSource, RevisionCandidate>();
+  const problems: string[] = [];
+  // Inspect metadata and local inventory for every copy before picking a source for full bundles.
+  for (const source of sources) {
+    try {
+      const candidate = await source.inspect(rev);
+      if (!candidate) continue;
+      candidates.set(source, candidate);
+      for (const game of candidate.evidence.gameIds) evidence.gameIds.add(game);
+      for (const team of candidate.evidence.teams) evidence.teams.add(team);
+      evidence.modern ||= candidate.evidence.modern;
+      evidence.declaredGames = Math.max(evidence.declaredGames, candidate.evidence.declaredGames);
+    } catch (err) {
+      problems.push(`${source.label}: ${String(err)}`);
+    }
+  }
+  return { rev, evidence, candidates, problems };
+}
+
+type RevisionReview = Awaited<ReturnType<typeof reviewRevision>>;
+
+function candidateProblems(review: RevisionReview, candidate: RevisionCandidate): string[] {
+  const preservation = preservationProblem(review.evidence, candidate.index, candidate.baselines);
+  return preservation ? [...candidate.problems, preservation] : candidate.problems;
+}
+
+async function loadRevision(review: RevisionReview, log: (m: string) => void): Promise<RevisionData | null> {
+  for (const [source, candidate] of review.candidates) {
+    const problems = candidateProblems(review, candidate);
+    if (problems.length > 0) {
+      review.problems.push(`${source.label}: ${problems.join(". ")}`);
+      continue;
+    }
+    try {
+      return await materializeRevision(review.rev, candidate);
+    } catch (err) {
+      review.problems.push(`${source.label}: ${String(err)}`);
+    }
+  }
+  for (const problem of review.problems) log(`revision ${review.rev} not restorable from ${problem}`);
+  return null;
+}
+
 // ---------- File helpers ----------
+
+async function pathStat(path: string) {
+  try {
+    return await lstat(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return null;
+  }
+}
+
+async function assertCanonicalDirectory(dir: string): Promise<void> {
+  const entry = await pathStat(dir);
+  if ((entry && !entry.isDirectory()) || resolveOutputPath(dir) !== dir) {
+    throw new BakeAbortError([`publication directory is redirected or is not a directory: ${dir}`]);
+  }
+}
+
+async function assertPublicationPaths(root: string): Promise<void> {
+  await assertCanonicalDirectory(root);
+  await assertCanonicalDirectory(join(root, "revisions"));
+  const manifestPath = join(root, "manifest.json");
+  const manifest = await pathStat(manifestPath);
+  if (manifest && !manifest.isFile()) {
+    throw new BakeAbortError([`publication manifest must be a regular file: ${manifestPath}`]);
+  }
+}
+
+async function assertOrdinaryRevisionTree(dir: string): Promise<void> {
+  if (!existsSync(dir)) return;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) await assertOrdinaryRevisionTree(path);
+    else if (!entry.isFile()) throw new BakeAbortError([`publication revision path is redirected or is not a regular file: ${path}`]);
+  }
+}
+
+function assertEntrySpellings(dir: string, entries: readonly string[], names: Iterable<string>): void {
+  const canonical = new Map<string, string>();
+  for (const name of names) {
+    const folded = name.toLowerCase();
+    const other = canonical.get(folded);
+    if (other && other !== name) throw new BakeAbortError([`conflicting publication path spellings in ${dir}: ${other} and ${name}`]);
+    canonical.set(folded, name);
+  }
+  for (const name of entries) {
+    const expected = canonical.get(name.toLowerCase());
+    if (expected && name !== expected) throw new BakeAbortError([`incorrect publication path spelling in ${dir}, found ${name} and expected ${expected}`]);
+  }
+}
+
+async function assertRevisionSpellings(dir: string, names: Iterable<string>): Promise<void> {
+  assertEntrySpellings(dir, existsSync(dir) ? await readdir(dir) : [], names);
+}
+
+async function verifyRetainedDirectories(dir: string, keep: ReadonlySet<string>) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  assertEntrySpellings(dir, entries.map((entry) => entry.name), keep);
+  for (const rev of keep) {
+    if (!entries.some((entry) => entry.isDirectory() && entry.name === rev) || !(await pathStat(join(dir, rev, "index.json")))?.isFile()) {
+      throw new Error(`build gate: missing retained revision ${rev}`);
+    }
+  }
+  return entries;
+}
+
+async function assertNoInterruptedPublication(root: string, revisions: string): Promise<void> {
+  const staging = existsSync(root) && (await readdir(root)).some((name) => name.startsWith(".staging-"));
+  const backup = existsSync(revisions) && (await readdir(revisions)).some((name) => /\.old-[0-9a-f]+$/i.test(name));
+  if (staging || backup) throw new BakeAbortError([`interrupted publication in ${root}. Preserve its staging and backups and follow docs/bake-season.md before retrying.`]);
+}
 
 async function countFiles(dir: string, skip?: (rel: string) => boolean, rel = ""): Promise<number> {
   if (!existsSync(dir)) return 0;
@@ -268,36 +564,118 @@ async function writeRevisionDir(dir: string, data: RevisionData): Promise<void> 
   }
 }
 
-async function replaceDir(staged: string, target: string): Promise<void> {
-  if (existsSync(target)) {
-    const trash = `${target}.old-${randomBytes(4).toString("hex")}`;
-    await rename(target, trash);
-    await rename(staged, target);
-    await rm(trash, { recursive: true, force: true });
-  } else {
-    await rename(staged, target);
+interface RevisionInstall {
+  target: string;
+  displaced: string | null;
+  installed: boolean;
+}
+
+async function installRevision(staged: string, target: string, changes: RevisionInstall[]): Promise<void> {
+  const entry = await pathStat(target);
+  if (entry && !entry.isDirectory()) throw new Error(`revision target is not a directory: ${target}`);
+  const displaced = entry ? `${target}.old-${randomBytes(8).toString("hex")}` : null;
+  if (displaced) await rename(target, displaced);
+  const change = { target, displaced, installed: false };
+  changes.push(change);
+  await rename(staged, target);
+  change.installed = true;
+}
+
+async function undoInstalls(changes: RevisionInstall[], cause: unknown): Promise<never> {
+  const restoreErrors: unknown[] = [];
+  for (const change of changes.reverse()) {
+    try {
+      if (change.installed) await rm(change.target, { recursive: true });
+      if (change.displaced) await rename(change.displaced, change.target);
+    } catch (err) {
+      restoreErrors.push(new Error(`could not restore revision ${change.target} from ${change.displaced ?? "staging"}`, { cause: err }));
+    }
   }
+  if (restoreErrors.length > 0) throw new AggregateError([cause, ...restoreErrors], `publication failed and revision recovery is required: ${String(restoreErrors[0])}`);
+  throw cause;
+}
+
+function sameRevision(saved: RevisionData, expected: RevisionData): boolean {
+  return stableStringify(saved.index) === stableStringify(expected.index)
+    && saved.games.length === expected.games.length
+    && saved.games.every((game, i) => stableStringify(game) === stableStringify(expected.games[i]))
+    && stableStringify(saved.season) === stableStringify(expected.season);
+}
+
+const revisionFileCount = (data: RevisionData) => 1 + data.games.length + (data.season ? 1 + data.season.teams.length : 0);
+
+async function prepareRevision(
+  data: RevisionData,
+  staging: string,
+  revisions: string,
+  log: (m: string) => void,
+  recomputed: boolean,
+): Promise<string | null> {
+  const target = join(revisions, data.revision);
+  let existing: RevisionData | null = null;
+  const candidate = await inspectRevisionDir(target, data.revision);
+  const preservation = candidate && preservationProblem(candidate.evidence, data.index, data.season?.baselines ?? null, !recomputed);
+  if (preservation) throw new BakeAbortError([`revision ${data.revision} ${preservation}`]);
+  try {
+    existing = candidate ? await materializeRevision(data.revision, candidate) : null;
+  } catch (err) {
+    log(`repairing revision ${data.revision}: ${String(err)}`);
+  }
+  if (existing && sameRevision(existing, data) && (await countFiles(target)) === revisionFileCount(data)) return null;
+
+  const staged = join(staging, data.revision);
+  await writeRevisionDir(staged, data);
+  const verified = await readRevisionDir(staged, data.revision);
+  if (!verified || (data.season && !verified.season)) throw new Error(`build gate: incomplete staged revision ${data.revision}`);
+  return staged;
 }
 
 // ---------- AI runners ----------
 
 /** One runner per configured provider key, in canonical order (anthropic, openai). */
 export function defaultAiRunnersFromEnv(log: (m: string) => void = (m) => console.error(`[bake] ${m}`)): StructuredDiagnosisRunner[] {
-  const runners: StructuredDiagnosisRunner[] = [];
-  if (process.env.ANTHROPIC_API_KEY?.trim()) runners.push(createProviderRunner({ provider: "anthropic" }));
-  if (process.env.OPENAI_API_KEY?.trim()) runners.push(createProviderRunner({ provider: "openai" }));
-  if (runners.length === 0) log("no ANTHROPIC_API_KEY or OPENAI_API_KEY set; skipping AI diagnosis");
+  const runners = createConfiguredProviderRunners();
+  if (runners.length === 0) log("no AI provider keys configured; Film Room will use deterministic dossier findings");
   return runners;
 }
 
 // ---------- Main ----------
 
+/** Resolve symlinks and native filesystem casing on the nearest existing ancestor. */
+function resolveOutputPath(path: string): string {
+  if (existsSync(path)) return realpathSync.native(path);
+  return join(resolveOutputPath(dirname(path)), basename(path));
+}
+
 export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
+  assertPreviousOptions(options);
   const log = options.log ?? ((m: string) => console.error(`[bake] ${m}`));
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? (() => new Date());
   const checkedAt = now().toISOString();
-  const outDir = resolve(REPO_ROOT, options.outDir ?? "public");
+  const publicDir = resolve(REPO_ROOT, "public");
+  const requestedOut = resolve(REPO_ROOT, options.outDir ?? "public");
+  const outDir = resolveOutputPath(requestedOut);
+  const { season = DEFAULT_SEASON } = options;
+  if (options.season !== undefined && options.mode !== "live") throw new BakeUsageError("--season requires --live");
+  if (!isSeasonEndYear(season)) throw new BakeUsageError("--season must be a four-digit NBA season ending year");
+  if (season !== DEFAULT_SEASON) {
+    const resolvedPublic = resolveOutputPath(publicDir);
+    if (outDir === resolvedPublic || outDir.startsWith(`${resolvedPublic}${sep}`)) {
+      throw new BakeUsageError(`--season=${season} requires --out outside public/`);
+    }
+  }
+  if ((await pathStat(requestedOut))?.isSymbolicLink()) {
+    throw new BakeAbortError([`publication directory is a symlink: ${requestedOut}`]);
+  }
+  const revisionsDir = join(outDir, "revisions");
+  await assertPublicationPaths(outDir);
+  await assertNoInterruptedPublication(outDir, revisionsDir);
+  await assertOrdinaryRevisionTree(revisionsDir);
+  const expectedLiveTag = options.mode === "live" ? liveUpstreamTag(season) : null;
+  const { local: localManifest, supplied: suppliedManifest, previous: prevManifest } = await readPreviousManifest(outDir, options, fetchImpl, expectedLiveTag);
+  const referenced = [localManifest?.revision, localManifest?.previousRevision, suppliedManifest?.revision, suppliedManifest?.previousRevision];
+  await assertRevisionSpellings(revisionsDir, referenced.filter((name): name is string => typeof name === "string"));
   const maxAiCalls = options.maxAiCalls ?? DEFAULT_MAX_AI_CALLS;
   const allow = new Set(options.allowRegressions ?? []);
   const usingDefaultFixtures = options.mode === "fixtures" && !options.sources && !options.fixtureDirs;
@@ -305,16 +683,19 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   const sources =
     options.sources ??
     (options.mode === "live"
-      ? await fetchLiveSources({ fetchImpl, log, ...(options.liveCacheDir ? { cacheDir: options.liveCacheDir } : {}) })
+      ? await fetchLiveSources({ season, fetchImpl, log, ...(options.liveCacheDir ? { cacheDir: options.liveCacheDir } : {}) })
       : await loadFixtureSources(options.fixtureDirs));
+  if (sources.mode !== options.mode || (expectedLiveTag && sources.upstreamTag !== expectedLiveTag)) {
+    throw new BakeAbortError([`loaded sources (${sources.upstreamTag}) do not match the requested ${expectedLiveTag ?? "fixtures"} bake`]);
+  }
 
-  const result: DuckDbBakeResult = await runDuckDbBake(sources);
+  const result: DuckDbBakeResult = await runDuckDbBake(sources, { season });
   const reasons: string[] = [];
 
   // Gate 1: every default positive fixture must bake ok.
   if (usingDefaultFixtures) {
     const ok = new Set(result.games.map((g) => g.gameId));
-    for (const gameId of Object.keys(FIXTURE_GAME_DATES)) {
+    for (const gameId of Object.keys(DEFAULT_FIXTURE_GAME_DATES)) {
       const st = result.statuses.find((s) => s.gameId === gameId);
       if (!ok.has(gameId)) reasons.push(`positive fixture ${gameId} is ${st ? `${st.status}${st.code ? ` (${st.code})` : ""}` : "missing"}`);
     }
@@ -331,45 +712,31 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
 
   // Previous published revision: loaded BEFORE any AI spend (regression gate + cache seeding).
   const revisionSources: RevisionSource[] = [dirSource(outDir)];
-  if (options.prevDir) revisionSources.push(dirSource(resolve(REPO_ROOT, options.prevDir)));
-  let prevOrigin = options.prevOrigin;
-  if (!prevOrigin && options.prevManifest && isUrl(options.prevManifest)) {
-    prevOrigin = options.prevManifest.replace(/\/manifest\.json(\?.*)?$/, "");
-  }
-  if (prevOrigin) revisionSources.push(httpSource(prevOrigin, fetchImpl));
+  const prevManifestUrl = options.prevManifest && isUrl(options.prevManifest) ? options.prevManifest : null;
+  const prevOrigin = options.prevOrigin ?? (prevManifestUrl ? new URL(".", prevManifestUrl).href : null);
+  const origin = prevOrigin ? httpSource(prevOrigin, fetchImpl) : null;
+  if (origin) revisionSources.push(origin);
+  else if (options.prevDir) revisionSources.push(dirSource(resolve(REPO_ROOT, options.prevDir)));
+  else if (options.prevManifest) revisionSources.push(dirSource(dirname(resolve(REPO_ROOT, options.prevManifest))));
 
-  let prevManifest: Manifest | null = null;
-  try {
-    let raw: unknown;
-    if (options.prevManifest) {
-      raw = isUrl(options.prevManifest)
-        ? await fetchJson(options.prevManifest, fetchImpl)
-        : await readJson(resolve(REPO_ROOT, options.prevManifest));
-    } else if (options.prevOrigin) {
-      raw = await fetchJson(`${trimSlash(options.prevOrigin)}/manifest.json`, fetchImpl);
-    } else if (options.prevDir && existsSync(join(resolve(REPO_ROOT, options.prevDir), "manifest.json"))) {
-      raw = await readJson(join(resolve(REPO_ROOT, options.prevDir), "manifest.json"));
-    } else if (existsSync(join(outDir, "manifest.json"))) {
-      raw = await readJson(join(outDir, "manifest.json"));
-    }
-    if (raw !== undefined) prevManifest = ManifestSchema.parse(raw);
-  } catch (err) {
-    throw new BakeAbortError([`previous manifest unreadable: ${String(err)}`]);
+  const reviews = new Map<string, RevisionReview>();
+  const activeRevisions = new Set([localManifest?.revision, suppliedManifest?.revision].filter((rev): rev is string => rev !== undefined));
+  for (const rev of activeRevisions) reviews.set(rev, await reviewRevision(rev, revisionSources));
+  if (suppliedManifest && origin && !reviews.get(suppliedManifest.revision)?.candidates.get(origin)?.index) {
+    throw new BakeAbortError([`previous revision ${suppliedManifest.revision} could not be restored from its deployed index`]);
   }
-
-  // Not fatal yet: a no-op run only needs prevManifest.previousRevision to be restorable.
-  const priorLive = prevManifest ? await loadRevision(prevManifest.revision, revisionSources, log) : null;
-  if (priorLive) {
-    // Gate 3: no previously published game may regress to pending/quarantined/missing.
-    const okNow = new Set(result.games.map((g) => g.gameId));
-    const status = new Map(result.statuses.map((s) => [s.gameId, s]));
-    for (const g of priorLive.data.index.games) {
-      if (okNow.has(g.gameId) || allow.has(g.gameId)) continue;
-      const st = status.get(g.gameId);
-      reasons.push(`regression: published game ${g.gameId} is now ${st ? `${st.status}${st.code ? ` (${st.code})` : ""}` : "missing"}`);
-    }
-    if (reasons.length > 0) throw new BakeAbortError(reasons);
+  // Gate 3 protects local and supplied game IDs, even when an inspected copy cannot be restored.
+  const previouslyPublished = new Set([...reviews.values()].flatMap((review) => [...review.evidence.gameIds]));
+  const okNow = new Set(result.games.map((g) => g.gameId));
+  const status = new Map(result.statuses.map((s) => [s.gameId, s]));
+  for (const gameId of previouslyPublished) {
+    if (okNow.has(gameId) || allow.has(gameId)) continue;
+    const st = status.get(gameId);
+    reasons.push(`regression: published game ${gameId} is now ${st ? `${st.status}${st.code ? ` (${st.code})` : ""}` : "missing"}`);
   }
+  if (reasons.length > 0) throw new BakeAbortError(reasons);
+  const priorReview = prevManifest ? reviews.get(prevManifest.revision) : undefined;
+  const priorLive = priorReview ? await loadRevision(priorReview, log) : null;
 
   // AI diagnosis. --no-ai (or no runners): diagnoses stay [] with zero AI calls.
   let aiCallsUsed = 0;
@@ -390,7 +757,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
       const aiCachePath = resolve(REPO_ROOT, options.aiCachePath ?? DEFAULT_AI_CACHE_PATH);
       // Clean CI runners have no cache file: seed from the published bundles; the on-disk cache wins.
       const cache = {
-        ...seedCacheFromBundles(priorLive?.data.games ?? [], { promptVersion: PROMPT_VERSION, schemaVersion: SCHEMA_VERSION }),
+        ...seedCacheFromBundles(priorLive?.games ?? [], { promptVersion: PROMPT_VERSION, schemaVersion: SCHEMA_VERSION }),
         ...(await loadDiagnosisCache(aiCachePath)),
       };
       const budget: AiBudget = { maxAiCalls, callsUsed: 0 };
@@ -412,31 +779,43 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   const index: GameIndex = GameIndexSchema.parse({ revision, schemaVersion: SCHEMA_VERSION, games: bundles.map(gameIndexEntry) });
   const { baselines, teamProfiles } = buildSeasonShotArtifacts(bundles, { revision, schemaVersion: SCHEMA_VERSION });
   const current: RevisionData = { revision, index, games: bundles, season: { baselines, teams: [...teamProfiles.values()] } };
+  for (const review of reviews.values()) {
+    if (review.rev === revision) {
+      // The computed revision ID is a content check for a fresh rebuild. A stale count
+      // can be repaired, while named games and profiles must still be preserved.
+      const preservation = preservationProblem(review.evidence, index, baselines, false);
+      if (preservation) reasons.push(`revision ${revision} ${preservation}`);
+    } else if (review !== priorReview && ![...review.candidates.values()].some((candidate) => candidateProblems(review, candidate).length === 0)) {
+      reasons.push(`previous revision ${review.rev} has no consistent inventory across available copies`);
+    }
+  }
 
   // Previous revision to keep alongside current (carry-forward on a no-op run).
   let previousRevision: string | null = null;
   let previous: RevisionData | null = null;
-  let previousFromLocal = false;
   if (prevManifest) {
+    let review = priorReview;
     let loaded = priorLive;
     if (prevManifest.revision !== revision) {
       previousRevision = prevManifest.revision;
     } else {
       previousRevision = prevManifest.previousRevision;
-      loaded = previousRevision === null ? null : await loadRevision(previousRevision, revisionSources, log);
+      if (previousRevision && previousRevision !== revision) {
+        review = reviews.get(previousRevision) ?? await reviewRevision(previousRevision, revisionSources);
+        loaded = await loadRevision(review, log);
+      }
     }
     if (previousRevision !== null) {
-      if (!loaded) reasons.push(`previous revision ${previousRevision} could not be restored`);
-      else {
-        previous = loaded.data;
-        previousFromLocal = loaded.fromLocal;
+      if (!loaded) {
+        const details = review?.problems.join(". ") || "no complete copy covers the known artifacts";
+        reasons.push(`previous revision ${previousRevision} could not be restored: ${details}`);
       }
+      else previous = loaded;
     }
   }
   if (previousRevision === revision) {
     previousRevision = null;
     previous = null;
-    previousFromLocal = false;
   }
 
   const manifest: Manifest = ManifestSchema.parse({
@@ -455,57 +834,80 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   // Gate 4: projected file count.
   const keep = new Set([revision, ...(previousRevision ? [previousRevision] : [])]);
   const untouched = await countFiles(outDir, (rel) => rel === "manifest.json" || rel === "revisions" || rel.startsWith(".staging-"));
-  const revFiles = (d: RevisionData | null) => (d ? 1 + d.games.length + (d.season ? 1 + d.season.teams.length : 0) : 0);
-  const projected = untouched + 1 + revFiles(current) + revFiles(previous);
+  const projected = untouched + 1 + revisionFileCount(current) + (previous ? revisionFileCount(previous) : 0);
   if (projected >= MAX_OUTPUT_FILES) reasons.push(`projected output file count ${projected} >= ${MAX_OUTPUT_FILES}`);
   if (reasons.length > 0) throw new BakeAbortError(reasons);
 
-  // ---------- Write (staging -> rename -> verify revisions -> manifest last) ----------
-  await mkdir(join(outDir, "revisions"), { recursive: true });
-  const staging = join(outDir, `.staging-${process.pid}-${randomBytes(4).toString("hex")}`);
+  // ---------- Write (validate staging -> install revisions -> commit manifest -> prune) ----------
+  await assertPublicationPaths(outDir);
+  await mkdir(outDir, { recursive: true });
+  const lock = join(outDir, ".bake-lock");
   try {
-    await writeRevisionDir(join(staging, revision), current);
-    const prevLocal = previousRevision ? join(outDir, "revisions", previousRevision) : null;
-    const restorePrev = previous !== null && prevLocal !== null && !previousFromLocal;
-    if (restorePrev && previous) await writeRevisionDir(join(staging, previous.revision), previous);
-
-    await replaceDir(join(staging, revision), join(outDir, "revisions", revision));
-    if (restorePrev && previous && prevLocal) await replaceDir(join(staging, previous.revision), prevLocal);
-
-    // Validate every kept revision directory on disk BEFORE publishing manifest.json.
-    for (const rev of keep) {
-      const dir = join(outDir, "revisions", rev);
-      if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`build gate: missing ${dir}`);
-      const idx = GameIndexSchema.parse(await readJson(join(dir, "index.json")));
-      if (idx.revision !== rev) throw new Error(`build gate: ${dir}/index.json has revision ${idx.revision}`);
-      for (const g of idx.games) {
-        const b = GameBundleSchema.parse(await readJson(join(dir, "games", `${g.gameId}.json`)));
-        if (b.gameId !== g.gameId) throw new Error(`build gate: ${dir}/games/${g.gameId}.json has gameId ${b.gameId}`);
-      }
-      // Season artifacts: required on the current revision, optional on a carried-forward legacy Slice 1 one.
-      const rawBaselines = await readOptionalJson(join(dir, "baselines.json"));
-      if (rawBaselines === undefined && rev === revision) throw new Error(`build gate: missing ${dir}/baselines.json`);
-      await loadSeason(rev, rawBaselines, (tri) => readJson(join(dir, "teams", `${tri}.json`))).catch((err: unknown) => {
-        throw new Error(`build gate: ${dir}: ${String(err)}`);
-      });
+    await mkdir(lock);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    throw new BakeAbortError([`another bake has locked ${outDir}`]);
+  }
+  let staging: string | undefined;
+  let committed = false;
+  const installs: RevisionInstall[] = [];
+  let fileCount: number;
+  try {
+    await assertPublicationPaths(outDir);
+    await assertNoInterruptedPublication(outDir, revisionsDir);
+    await assertOrdinaryRevisionTree(revisionsDir);
+    await assertRevisionSpellings(revisionsDir, keep);
+    const existing = await readOptionalJson(join(outDir, "manifest.json"));
+    const published = existing === undefined ? null : ManifestSchema.parse(existing);
+    if (stableStringify(published) !== stableStringify(localManifest)) {
+      throw new BakeAbortError([`manifest.json in ${outDir} changed during this bake. Retry against the current revision.`]);
     }
-
+    staging = await mkdtemp(join(outDir, `.staging-${process.pid}-`));
+    const changes = new Map<string, string>();
+    for (const data of previous ? [current, previous] : [current]) {
+      const prepared = await prepareRevision(data, staging, revisionsDir, log, data === current);
+      if (prepared) changes.set(data.revision, prepared);
+    }
     const tmpManifest = join(staging, "manifest.json");
     await writeFile(tmpManifest, toJson(manifest));
+    await assertPublicationPaths(outDir);
+    await assertOrdinaryRevisionTree(revisionsDir);
+    await assertRevisionSpellings(revisionsDir, keep);
+    await mkdir(revisionsDir, { recursive: true });
+    for (const [rev, prepared] of changes) {
+      await assertPublicationPaths(outDir);
+      await installRevision(prepared, join(revisionsDir, rev), installs);
+    }
+    await assertPublicationPaths(outDir);
+    await verifyRetainedDirectories(revisionsDir, keep);
     await rename(tmpManifest, join(outDir, "manifest.json"));
+    committed = true;
+
+    // Prune stale revisions (retain current + at most one previous).
+    await assertPublicationPaths(outDir);
+    for (const e of await verifyRetainedDirectories(revisionsDir, keep)) {
+      if (!keep.has(e.name)) await rm(join(revisionsDir, e.name), { recursive: true, force: true });
+    }
+
+    const onDisk = ManifestSchema.parse(await readJson(join(outDir, "manifest.json")));
+    if (onDisk.revision !== revision) throw new Error("build gate: manifest.json revision mismatch");
+    await verifyRetainedDirectories(revisionsDir, keep);
+    fileCount = await countFiles(outDir);
+    if (fileCount >= MAX_OUTPUT_FILES) throw new Error(`build gate: ${fileCount} files under ${outDir} (>= ${MAX_OUTPUT_FILES})`);
+  } catch (err) {
+    if (committed || installs.length === 0) throw err;
+    await assertCanonicalDirectory(outDir);
+    await assertCanonicalDirectory(revisionsDir);
+    return await undoInstalls(installs, err);
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    if (resolveOutputPath(outDir) === outDir) {
+      try {
+        if (staging) await rm(staging, { recursive: true, force: true });
+      } finally {
+        await rmdir(lock);
+      }
+    }
   }
-
-  // Prune stale revisions (retain current + at most one previous).
-  for (const e of await readdir(join(outDir, "revisions"), { withFileTypes: true })) {
-    if (!keep.has(e.name)) await rm(join(outDir, "revisions", e.name), { recursive: true, force: true });
-  }
-
-  const onDisk = ManifestSchema.parse(await readJson(join(outDir, "manifest.json")));
-  if (onDisk.revision !== revision) throw new Error("build gate: manifest.json revision mismatch");
-  const fileCount = await countFiles(outDir);
-  if (fileCount >= MAX_OUTPUT_FILES) throw new Error(`build gate: ${fileCount} files under ${outDir} (>= ${MAX_OUTPUT_FILES})`);
 
   log(
     `published ${revision} (${bundles.length} games, ${result.pendingGames.length} pending, ${result.quarantinedGames.length} quarantined, previous ${previousRevision ?? "none"}, ${fileCount} files)`,
@@ -514,7 +916,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     revision,
     previousRevision,
     noOp: prevManifest?.revision === revision,
-    outDir,
+    outDir: requestedOut,
     manifest,
     index,
     pendingGames: result.pendingGames,
@@ -531,6 +933,7 @@ export class BakeUsageError extends Error {
 }
 
 const VALUE_FLAGS = new Set([
+  "season",
   "max-ai-calls",
   "allow-regressions",
   "out",
@@ -568,10 +971,19 @@ export function parseBakeArgs(argv: readonly string[]): BakeCliOptions {
   if (maxAi !== undefined && !/^\d+$/.test(maxAi)) throw new BakeUsageError("--max-ai-calls must be a non-negative integer");
   const fixtureDirs = list(values.get("fixture-dirs"));
   if (fixtureDirs && bools.has("live")) throw new BakeUsageError("--fixture-dirs requires --fixtures");
+  const rawSeason = values.get("season");
+  const season = rawSeason === undefined ? undefined : Number(rawSeason);
+  if (season !== undefined) {
+    if (!bools.has("live")) throw new BakeUsageError("--season requires --live");
+    if (!isSeasonEndYear(season) || String(season) !== rawSeason) {
+      throw new BakeUsageError("--season must be a four-digit NBA season ending year");
+    }
+  }
   const opt = <K extends string, V>(k: K, v: V | undefined) => (v === undefined ? {} : ({ [k]: v } as Record<K, V>));
-  return {
+  const options: BakeCliOptions = {
     mode: bools.has("live") ? "live" : "fixtures",
     noAi: bools.has("no-ai"),
+    ...opt("season", season),
     ...opt("maxAiCalls", maxAi === undefined ? undefined : Number(maxAi)),
     ...opt("allowRegressions", list(values.get("allow-regressions"))),
     ...opt("outDir", values.get("out")),
@@ -582,6 +994,8 @@ export function parseBakeArgs(argv: readonly string[]): BakeCliOptions {
     ...opt("aiCachePath", values.get("ai-cache")),
     ...opt("liveCacheDir", values.get("live-cache-dir")),
   };
+  assertPreviousOptions(options);
+  return options;
 }
 
 async function main(argv: readonly string[]): Promise<number> {

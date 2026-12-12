@@ -1,10 +1,12 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRefusalError } from "@langchain/core/errors";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { computeDossierSha256, diagnosisCacheKey, loadDiagnosisCache, runBatchDiagnosis, saveDiagnosisCache } from "../../../src/bake/ai/cache.js";
-import type { GameBundle } from "../../../src/shared/schemas.js";
+import { DEFAULT_MODELS } from "../../../src/bake/ai/providers.js";
+import { SCRIPTED_DIAGNOSIS_MODELS } from "../../../src/shared/diagnosisProvenance.js";
+import { type GameBundle, GameBundleSchema, GameIndexSchema, ManifestSchema } from "../../../src/shared/schemas.js";
 import { FINDINGS, makeBundle, makeDossier, queueRunner } from "./helpers.js";
 
 const VALID = { claims: [{ findingId: "rim_share_drop", templateId: "primary_driver", exampleActionNumbers: [101, 102] }] };
@@ -37,6 +39,33 @@ describe("dossier hashing", () => {
 });
 
 describe("runBatchDiagnosis cache", () => {
+  it("keeps published web fixture diagnoses separate from both real provider cache keys", async () => {
+    const readJson = async (url: URL): Promise<unknown> => JSON.parse(await readFile(url, "utf8"));
+    const manifestUrl = new URL("../../../public/manifest.json", import.meta.url);
+    const { revision } = ManifestSchema.parse(await readJson(manifestUrl));
+    const revisionUrl = new URL(`revisions/${revision}/`, manifestUrl);
+    const { games } = GameIndexSchema.parse(await readJson(new URL("index.json", revisionUrl)));
+    const bundles = await Promise.all(games.map(async ({ gameId }) =>
+      GameBundleSchema.parse(await readJson(new URL(`games/${gameId}.json`, revisionUrl))),
+    ));
+    for (const bundle of bundles) {
+      expect(Object.fromEntries(bundle.diagnoses.map(({ provider, modelId }) => [provider, modelId]))).toEqual(SCRIPTED_DIAGNOSIS_MODELS);
+    }
+    const flagship = bundles.find((bundle) => bundle.gameId === "0022600110")!;
+
+    for (const provider of ["anthropic", "openai"] as const) {
+      const scripted = flagship.diagnoses.find((diagnosis) => diagnosis.provider === provider)!;
+      const runner = { ...queueRunner([{ claims: scripted.claims }], DEFAULT_MODELS[provider]), provider };
+      const first = await runBatchDiagnosis({ bundles: [flagship], runner, priorBundles: bundles, cachePath });
+      expect(first.callsUsed).toBe(1);
+      expect(first.results[0]).toMatchObject({ cacheHit: false, diagnosis: { provider, modelId: DEFAULT_MODELS[provider], fallbackReason: null } });
+
+      const second = await runBatchDiagnosis({ bundles: [flagship], runner, priorBundles: bundles, cachePath });
+      expect(second.callsUsed).toBe(0);
+      expect(second.results[0]).toMatchObject({ cacheHit: true, diagnosis: first.results[0]?.diagnosis });
+    }
+  });
+
   it("hits the dossier-hash cache on run 2 (0 calls), including from seeded bundles on a clean runner", async () => {
     const bundle = makeBundle();
     const run1 = await batch([bundle], [VALID]);

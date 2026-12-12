@@ -9,14 +9,15 @@ import {
   parseIsoClockSeconds,
   ProvisionalLiveGameSchema,
 } from "../../src/shared/live.js";
-import { type GameBundle, GameBundleSchema } from "../../src/shared/schemas.js";
+import { type GameBundle, GameBundleSchema, ManifestSchema } from "../../src/shared/schemas.js";
 
 const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 const FETCHED_AT = "2026-12-09T18:00:00.000Z";
 
 const pbp = readJson("fixtures/live/pbp-0022600110.json") as { game: { gameId: string; actions: Record<string, unknown>[] } };
 const box = readJson("fixtures/live/boxscore-0022600110.json") as { game: Record<string, unknown> & { homeTeam: object; awayTeam: object } };
-const bundle: GameBundle = GameBundleSchema.parse(readJson("public/revisions/2026-12-02-5fdec75a/games/0022600110.json"));
+const { revision } = ManifestSchema.parse(readJson("public/manifest.json"));
+const bundle: GameBundle = GameBundleSchema.parse(readJson(`public/revisions/${revision}/games/0022600110.json`));
 
 describe("parseIsoClockSeconds / formatClock", () => {
   it("parses ISO-8601 game clocks", () => {
