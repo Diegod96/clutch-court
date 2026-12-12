@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdir, readlink, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readlink, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
@@ -24,7 +24,7 @@ import {
 import { BAKE_TIMEOUT, cleanupTempDirs, makeTempDir } from "./helpers.js";
 
 // Positive-fixture gate: optionally swap one default fixture dir for another while keeping "default fixtures" mode.
-const swap = vi.hoisted(() => ({ from: null as string | null, to: null as string | null }));
+const swap = vi.hoisted(() => ({ from: null as string | null, to: null as string | null, repo: null as string | null }));
 const renameFailure = vi.hoisted(() => ({ when: null as ((from: string, to: string) => boolean) | null }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -43,6 +43,7 @@ vi.mock("../../src/bake/sources.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/bake/sources.js")>();
   return {
     ...actual,
+    get REPO_ROOT() { return swap.repo ?? actual.REPO_ROOT; },
     loadFixtureSources: (dirs?: readonly string[]) => {
       const { from, to } = swap;
       if (!from || !to) return actual.loadFixtureSources(dirs);
@@ -147,6 +148,7 @@ afterAll(cleanupTempDirs);
 afterEach(() => {
   swap.from = null;
   swap.to = null;
+  swap.repo = null;
   renameFailure.when = null;
 });
 
@@ -303,6 +305,25 @@ describe("runBake --fixtures", { timeout: BAKE_TIMEOUT }, () => {
     expect((await stat(dir)).ino).toBe(before.ino);
   });
 
+  it.each(["active", "rollback"])("keeps the manifest and files intact if the %s revision's directory is mis-cased", async (role) => {
+    const out = await makeTempDir();
+    const first = await bake(out, [FLAGSHIP]);
+    const current = await bake(out, [FLAGSHIP, CONTROL]);
+    const rev = role === "active" ? current.revision : first.revision;
+    const revisions = join(out, "revisions");
+    const split = rev.lastIndexOf("-") + 1;
+    const alias = `${rev.slice(0, split)}${rev.slice(split).toUpperCase()}`;
+    expect(alias).not.toBe(rev);
+    const intermediate = join(revisions, "temporary-name");
+    await rename(join(revisions, rev), intermediate);
+    await rename(intermediate, join(revisions, alias));
+    const before = await snapshot(out);
+
+    await expect(bake(out, [FLAGSHIP, CONTROL])).rejects.toThrow(`expected ${rev}`);
+    expect(await snapshot(out)).toEqual(before);
+    expect(await readdir(revisions)).toContain(alias);
+  });
+
   it("repairs a no-op revision whose valid JSON does not match its immutable content", async () => {
     const out = await makeTempDir();
     const { revision } = await bake(out, [FLAGSHIP]);
@@ -331,6 +352,30 @@ describe("runBake --fixtures", { timeout: BAKE_TIMEOUT }, () => {
     expect((await stat(dir)).ino).toBe(inode);
     expect(await revisionsOnDisk(out)).toEqual([revision]);
     await validatePublished(out);
+  });
+
+  it.each(["displaced backup", "staging directory"])("preserves recovery files when retrying with a leftover %s", async (leftover) => {
+    const out = await makeTempDir();
+    const prior = await bake(out, [FLAGSHIP]);
+    const active = await bake(out, [FLAGSHIP, CONTROL]);
+    const revisions = join(out, "revisions");
+    if (leftover === "displaced backup") {
+      await rename(join(revisions, active.revision), join(revisions, `${active.revision}.old-0123456789abcdef`));
+    } else {
+      const staging = join(out, ".staging-1-crashed");
+      await mkdir(staging);
+      await writeFile(join(staging, "manifest.json"), "uncommitted candidate");
+      const installed = join(revisions, "newly-installed-revision");
+      await mkdir(installed);
+      await writeFile(join(installed, "index.json"), "uncommitted candidate index");
+    }
+    const before = await snapshot(out);
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { noAi: false, diagnoseGame })).rejects.toThrow("interrupted publication");
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual(before);
+    expect(await readJson(join(out, "manifest.json"))).toMatchObject({ revision: active.revision, previousRevision: prior.revision });
   });
 });
 
@@ -413,6 +458,93 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     expect(unchanged.noOp).toBe(true);
     expect(unchanged.previousRevision).toBe(b.revision);
     await validatePublished(out);
+  });
+
+  it("guards deployed games during a later bake after an authorized local rollback", async () => {
+    const published = await makeTempDir();
+    const deployed = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const prevOrigin = await serve(published, () => false);
+    const rollback = await bake(out, [FLAGSHIP], { prevOrigin, allowRegressions: ["0022600181"] });
+    expect(rollback.previousRevision).toBe(deployed.revision);
+
+    // Even a cache with a matching ID and internally consistent inventory can undercount the deployed games.
+    const cached = join(out, "revisions", deployed.revision);
+    const indexPath = join(cached, "index.json");
+    const index = GameIndexSchema.parse(await readJson(indexPath));
+    await writeFile(indexPath, JSON.stringify({ ...index, games: index.games.filter((game) => game.gameId !== "0022600181") }));
+    await rm(join(cached, "games", "0022600181.json"));
+    const before = await snapshot(out);
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin, noAi: false, diagnoseGame }))
+      .rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual(before);
+    expect(requests).toContain(`/revisions/${deployed.revision}/index.json`);
+
+    const allowed = await bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin, allowRegressions: ["0022600181"] });
+    expect(allowed.index.games.map((game) => game.gameId)).toEqual(["0022600110", "0022600335"]);
+  });
+
+  it("prefers the deployed rollback pointer when the active revisions agree", async () => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    const abc = await bake(published, [FLAGSHIP, CONTROL, BOUNDARY]);
+    const restored = await bake(published, [FLAGSHIP, CONTROL], { allowRegressions: ["0022600335"] });
+    expect(restored.revision).toBe(ab.revision);
+    expect(restored.previousRevision).toBe(abc.revision);
+
+    const out = await makeTempDir();
+    const a = await bake(out, [FLAGSHIP]);
+    expect((await bake(out, [FLAGSHIP, CONTROL])).previousRevision).toBe(a.revision);
+    const prevOrigin = await serve(published, () => false);
+    const next = await bake(out, [FLAGSHIP, CONTROL], { prevOrigin });
+
+    expect(next.noOp).toBe(true);
+    expect(next.previousRevision).toBe(abc.revision);
+    expect(await revisionsOnDisk(out)).toEqual([ab.revision, abc.revision].sort());
+    expect(await snapshot(join(out, "revisions", abc.revision))).toEqual(await snapshot(join(published, "revisions", abc.revision)));
+    await validatePublished(out);
+  });
+
+  it.each(["team profiles without baselines", "game not declared in index"])("rejects %s locally and restores from a complete origin", async (corruption) => {
+    const published = await makeTempDir();
+    const prior = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const dir = join(out, "revisions", prior.revision);
+    if (corruption === "team profiles without baselines") {
+      await rm(join(dir, "baselines.json"));
+    } else {
+      const path = join(dir, "index.json");
+      const index = GameIndexSchema.parse(await readJson(path));
+      await writeFile(path, JSON.stringify({ ...index, games: index.games.slice(0, 1) }));
+    }
+    const before = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP, CONTROL, BOUNDARY])).rejects.toThrow(`previous revision ${prior.revision} could not be restored`);
+    expect(await snapshot(out)).toEqual(before);
+
+    const prevOrigin = await serve(published, () => false);
+    const next = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin });
+    expect(next.previousRevision).toBe(prior.revision);
+    expect(requests).toContain(`/revisions/${prior.revision}/games/0022600181.json`);
+    expect(await snapshot(dir)).toEqual(await snapshot(join(published, "revisions", prior.revision)));
+    expect(verifyDist(out).code).toBe(0);
+  });
+
+  it("keeps a genuine legacy revision without local season artifacts", async () => {
+    const out = await makeTempDir();
+    const first = await bake(out, [FLAGSHIP]);
+    await makeLegacy(out, first.revision);
+    const prior = join(out, "revisions", first.revision);
+    const before = await snapshot(prior);
+
+    const next = await bake(out, [FLAGSHIP, CONTROL]);
+    expect(next.previousRevision).toBe(first.revision);
+    expect(await snapshot(prior)).toEqual(before);
+    expect(verifyDist(out).code).toBe(0);
   });
 
   it("restores a deployed successor of the cached local revision", async () => {
@@ -746,12 +878,40 @@ describe("live bake season boundaries", { timeout: BAKE_TIMEOUT }, () => {
   };
 
   it("rejects an alternate season in public/, including an alias to a subdirectory", async () => {
+    swap.repo = await makeTempDir();
+    const publicDir = join(swap.repo, "public");
+    await mkdir(publicDir);
     const fetchImpl = vi.fn<typeof fetch>();
     await expect(runBake({ mode: "live", season: 2026, fetchImpl })).rejects.toThrow("requires --out outside public/");
-    const alias = join(await makeTempDir(), "public-alias");
-    await symlink(join(REPO_ROOT, "public"), alias, "dir");
+    const alias = join(swap.repo, "public-alias");
+    await symlink(publicDir, alias, "dir");
     await expect(runBake({ mode: "live", season: 2026, outDir: join(alias, "alternate"), fetchImpl })).rejects.toThrow(BakeUsageError);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("checks native casing of the public ancestor of a missing output directory", async () => {
+    swap.repo = await makeTempDir();
+    const lower = join(swap.repo, "public");
+    const upper = join(swap.repo, "PUBLIC");
+    const cache = join(swap.repo, "raw");
+    await mkdir(lower);
+    await mkdir(cache);
+    await writeFile(join(lower, "sentinel.txt"), "disposable public tree");
+    const caseInsensitive = existsSync(upper);
+    const before = await snapshot(swap.repo);
+    const fetchImpl = vi.fn<typeof fetch>(async () => { throw new Error("independent output path passed the guard"); });
+    const outDir = join(upper, "test-preview");
+    const result = runBake({ mode: "live", season: 2026, outDir, liveCacheDir: cache, fetchImpl });
+
+    if (caseInsensitive) {
+      await expect(result).rejects.toThrow("requires --out outside public/");
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } else {
+      await expect(result).rejects.toThrow("independent output path passed the guard");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+    expect(existsSync(outDir)).toBe(false);
+    expect(await snapshot(swap.repo)).toEqual(before);
   });
 
   it("checks both the local output season and an explicit previous origin before downloading", async () => {
