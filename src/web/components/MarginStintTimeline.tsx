@@ -347,6 +347,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   };
 
   const onHandleKeyDown = (handle: Handle) => (e: ReactKeyboardEvent<SVGGElement>) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     e.stopPropagation();

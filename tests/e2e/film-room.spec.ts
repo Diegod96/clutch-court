@@ -238,6 +238,10 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
 
     // --- Keyboard: start handle walks clock groups (Shift) and single events (plain arrows). ---
     await start.focus();
+    for (const modifier of ["altKey", "ctrlKey", "metaKey"]) {
+      await start.dispatchEvent("keydown", { key: "ArrowRight", [modifier]: true });
+      await expect(start).toHaveAttribute("aria-valuenow", "530");
+    }
     await pressAndExpect(start, "Shift+ArrowRight", 532); // Q4 11:04 group [532] (from the 11:09 group [530, 531])
     await pressAndExpect(start, "Shift+ArrowRight", 534); // Q4 10:43 group [534, 535]
     await pressAndExpect(start, "Shift+ArrowRight", 536); // Q4 10:34 group [536, 538, 539]
