@@ -2,6 +2,7 @@ import { getRouteApi, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import type { GameIndexEntry } from "../../shared/schemas.js";
+import { FinalScore, gameDateLabel, leadSummary } from "../components/GameSummary.js";
 import type { RevisionSnapshot } from "../data/revisionClient.js";
 import { useRevisionClient } from "../router.js";
 
@@ -11,10 +12,17 @@ const optionalDate = z.iso.date().optional().catch(undefined);
 export const CollapseExplorerSearchSchema = z.object({
   filter: z.enum(["collapse", "control"]).optional().catch(undefined),
   team: z.string().toUpperCase().regex(/^[A-Z]{2,4}$/).optional().catch(undefined),
+  sort: z.literal("recent").optional().catch(undefined),
   from: optionalDate,
   to: optionalDate,
 });
 export type CollapseExplorerSearch = z.infer<typeof CollapseExplorerSearchSchema>;
+
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    explorerFilters?: CollapseExplorerSearch;
+  }
+}
 
 type Filter = "all" | NonNullable<CollapseExplorerSearch["filter"]>;
 const FILTERS: readonly { id: Filter; label: string }[] = [
@@ -24,30 +32,19 @@ const FILTERS: readonly { id: Filter; label: string }[] = [
 ];
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400";
-const fieldControl = `min-h-11 w-full min-w-0 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-base text-zinc-100 sm:min-h-9 sm:text-sm ${focusRing}`;
-const kpiGrid = "grid grid-cols-1 gap-2 min-[360px]:grid-cols-3 sm:gap-3";
-
+const fieldControl = `min-h-11 w-full min-w-0 font-normal tracking-normal normal-case rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 min-[380px]:text-base sm:min-h-[42px] sm:text-sm ${focusRing}`;
 type LoadState =
   | { status: "loading" }
   | { status: "ready"; snapshot: RevisionSnapshot }
   | { status: "error"; message: string };
 
-function sortGames(games: readonly GameIndexEntry[]): GameIndexEntry[] {
+function sortGames(games: readonly GameIndexEntry[], sort: CollapseExplorerSearch["sort"]): GameIndexEntry[] {
   return [...games].sort(
     (a, b) =>
+      (sort === "recent" ? b.gameDate.localeCompare(a.gameDate) : 0) ||
       Number(b.collapseDetected) - Number(a.collapseDetected) ||
       b.peakQ4Lead - a.peakQ4Lead ||
       b.gameDate.localeCompare(a.gameDate),
-  );
-}
-
-function KpiCard({ label, value, subtitle }: { label: string; value: number; subtitle?: string }) {
-  return (
-    <div className="card min-w-0 p-2.5 sm:p-4">
-      <div className="text-[10px] font-medium uppercase tracking-wide text-zinc-400 sm:text-xs">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums text-zinc-50 sm:text-3xl">{value}</div>
-      {subtitle ? <div className="mt-1 text-[11px] text-zinc-500 sm:text-xs">{subtitle}</div> : null}
-    </div>
   );
 }
 
@@ -58,19 +55,7 @@ function ExplorerSkeleton() {
         <div className="h-7 w-52 max-w-full rounded-md bg-zinc-800/80" />
         <div className="h-4 w-96 max-w-full rounded bg-zinc-800/60" />
       </div>
-      <div className={kpiGrid}>
-        {[0, 1, 2].map((i) => (
-          <div key={i} className="card flex min-w-0 flex-col gap-2 p-2.5 sm:p-4">
-            <div className="h-3 w-24 max-w-full rounded bg-zinc-800" />
-            <div className="h-8 w-12 rounded bg-zinc-800/80" />
-          </div>
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {[16, 24, 36].map((w) => (
-          <div key={w} className="h-6 rounded-full bg-zinc-800/70" style={{ width: `${w * 4}px` }} />
-        ))}
-      </div>
+      <div className="card h-56 lg:h-24" />
       <div className="flex flex-col gap-2">
         {[0, 1, 2, 3].map((i) => (
           <div key={i} className="card flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -87,59 +72,51 @@ function ExplorerSkeleton() {
   );
 }
 
-const badge = "rounded-full border px-2 py-0.5 text-[11px] font-medium";
+const gameGrid = "grid grid-cols-[minmax(0,1fr)_5.75rem] items-center gap-x-2 gap-y-2 md:grid-cols-[1fr_2fr_1.7fr_1fr_6rem] md:gap-4";
 
-function StatusBadges({ game }: { game: GameIndexEntry }) {
-  if (game.collapseDetected) {
-    return (
-      <>
-        <span className={`${badge} border-amber-500/40 bg-amber-500/10 text-amber-300`}>
-          {`Q4 Collapse · Peak +${game.peakQ4Lead}`}
-        </span>
-        <span className={`${badge} border-emerald-500/40 bg-emerald-500/10 text-emerald-300`}>
-          {`${game.findingCount} Findings`}
-        </span>
-      </>
-    );
-  }
-  if (game.peakQ4Lead >= 5) {
-    return (
-      <span className={`${badge} border-slate-500/40 bg-slate-500/10 text-slate-300`}>
-        {`Peak +${game.peakQ4Lead} · Below T8`}
-      </span>
-    );
-  }
-  return (
-    <span className={`${badge} border-sky-500/40 bg-sky-500/10 text-sky-300`}>Control Game · 0 Findings</span>
-  );
-}
-
-function GameRow({ game }: { game: GameIndexEntry }) {
+function GameRow({ game, maxLead, filters }: { game: GameIndexEntry; maxLead: number; filters: CollapseExplorerSearch }) {
+  const collapse = game.collapseDetected;
   return (
     <Link
       to="/game/$gameId"
       params={{ gameId: game.gameId }}
+      state={{ explorerFilters: filters }}
       data-testid={`game-row-${game.gameId}`}
-      className="card flex flex-col gap-2 p-4 transition-colors hover:border-zinc-600 hover:bg-zinc-900 sm:flex-row sm:items-center sm:justify-between"
+      className={`group ${gameGrid} relative px-3 py-4 transition-colors hover:bg-zinc-800/70 focus-visible:z-10 focus-visible:-outline-offset-2 sm:px-5 md:py-5 ${collapse ? "bg-amber-500/5" : ""}`}
     >
-      <div className="min-w-0">
-        <div className="font-mono text-sm font-semibold text-zinc-100">
-          {`${game.away.tricode} ${game.finalScoreAway} @ ${game.home.tricode} ${game.finalScoreHome}`}
-        </div>
-        <div className="mt-0.5 text-xs text-zinc-500">
-          {game.gameDate} · <span className="font-mono">{game.gameId}</span>
-        </div>
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        <StatusBadges game={game} />
-      </div>
+      {collapse && <span className="absolute inset-y-0 left-0 w-1 bg-amber-400" />}
+      <time className="col-start-1 row-start-1 w-fit text-xs text-zinc-400 lg:text-sm" dateTime={game.gameDate}>{gameDateLabel(game.gameDate)}</time>
+      <span className="col-span-2 row-start-2 text-[26px] md:col-span-1 md:row-auto md:text-2xl lg:text-3xl">
+        <FinalScore game={game} />
+      </span>
+      <span className="flex max-w-60 flex-col gap-1.5 pr-3 text-sm font-medium">
+        <span>{leadSummary(game, game.peakQ4Lead)}<span className="md:sr-only"> in Q4</span></span>
+        <span className="h-1 overflow-hidden rounded-full bg-zinc-700/75" aria-hidden="true">
+          <span
+            className={`block h-full rounded-full ${collapse ? "bg-amber-400" : "bg-sky-400"}`}
+            style={{ width: `${100 * Math.max(0, game.peakQ4Lead) / maxLead}%` }}
+          />
+        </span>
+      </span>
+      <span className="col-span-2 col-start-1 row-start-1 justify-self-end text-right text-xs md:col-auto md:row-auto md:justify-self-start md:text-left lg:text-sm">
+        <span className={collapse ? "font-semibold text-amber-300" : "text-zinc-400"}>{collapse ? "Q4 collapse" : "No collapse"}</span>
+        {game.findingCount > 0 && (
+          <span className="text-xs text-zinc-300 md:block">
+            <span className="md:hidden"> · </span>{game.findingCount} {game.findingCount === 1 ? "finding" : "findings"}
+          </span>
+        )}
+      </span>
+      <span className="flex items-center justify-end gap-1.5 text-sm font-semibold text-amber-300 group-hover:text-white">
+        Film Room <span className="transition-transform group-hover:translate-x-1" aria-hidden="true">→</span>
+      </span>
     </Link>
   );
 }
 
 export function CollapseExplorerPage() {
   const client = useRevisionClient();
-  const { filter = "all", team, from, to } = routeApi.useSearch();
+  const filters = routeApi.useSearch();
+  const { filter = "all", team, from, to, sort } = filters;
   const navigate = routeApi.useNavigate();
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -175,8 +152,8 @@ export function CollapseExplorerPage() {
       (!team || game.home.tricode === team || game.away.tricode === team) &&
       (!from || game.gameDate >= from) &&
       (!to || game.gameDate <= to),
-    )),
-    [games, filter, team, from, to],
+    ), sort),
+    [games, filter, team, from, to, sort],
   );
 
   function updateFilters(patch: CollapseExplorerSearch) {
@@ -203,94 +180,107 @@ export function CollapseExplorerPage() {
   }
 
   const { manifest } = state.snapshot;
+  const maxLead = games.reduce((max, game) => Math.max(max, game.peakQ4Lead), 8);
   const collapseCount = games.filter((g) => g.collapseDetected).length;
   const reversedDates = Boolean(from && to && from > to);
   const dateErrorId = reversedDates ? "explorer-date-error" : undefined;
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-end justify-between gap-2">
+    <div className="flex flex-col gap-4 sm:gap-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Collapse Explorer</h1>
-          <p className="text-sm text-zinc-400">Every baked game, ranked by how badly the Q4 lead slipped away.</p>
+          <h1 className="page-title">Collapse Explorer</h1>
+          <p className="mt-2 text-sm text-zinc-300 sm:text-base">
+            A team collapses when it leads by <strong className="font-semibold text-amber-300">8+ points</strong> in Q4 and loses.
+          </p>
         </div>
-        <div
-          data-testid="revision-meta"
-          className="rounded-md border border-zinc-800 bg-zinc-900/60 px-2.5 py-1 font-mono text-[11px] text-zinc-400"
+        <div className="hidden items-center gap-6 sm:flex">
+          <div className="border-r border-zinc-700 pr-6">
+            <div className="stat-label">Games</div>
+            <div className="font-display text-4xl font-bold">{games.length}</div>
+          </div>
+          <div>
+            <div className="stat-label">Q4 collapses</div>
+            <div className="font-display text-4xl font-bold text-amber-400">{collapseCount}</div>
+          </div>
+        </div>
+      </header>
+
+      <section className="card grid grid-cols-2 items-end gap-2 p-2.5 sm:grid-cols-[1fr_1fr_1fr_auto] sm:gap-4 sm:p-4 lg:grid-cols-[auto_1fr_1fr_1fr_auto]" aria-label="Game filters">
+        <div className="col-span-full grid gap-1 lg:col-span-1">
+          <span className="stat-label hidden lg:block">Game type</span>
+          <div className="segmented" role="group" aria-label="Game type">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                aria-label={f.label}
+                aria-pressed={filter === f.id}
+                onClick={() => updateFilters({ filter: f.id === "all" ? undefined : f.id })}
+                className="segment max-sm:min-h-11"
+              >
+                {f.id === "control" ? "Non-collapse" : f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="grid min-w-0 gap-1 stat-label">
+          Team
+          <select className={fieldControl} value={team ?? ""} onChange={(e) => updateFilters({ team: e.target.value || undefined })}>
+            <option value="">All teams</option>
+            {team && !teams.includes(team) && <option value={team}>{team} (unavailable)</option>}
+            {teams.map((code) => <option key={code} value={code}>{code}</option>)}
+          </select>
+        </label>
+        <label className="grid min-w-0 gap-1 stat-label">
+          Start date
+          <input
+            type="date"
+            className={fieldControl}
+            value={from ?? ""}
+            aria-invalid={reversedDates || undefined}
+            aria-describedby={dateErrorId}
+            onChange={(e) => updateFilters({ from: e.target.value || undefined })}
+          />
+        </label>
+        <label className="grid min-w-0 gap-1 stat-label">
+          End date
+          <input
+            type="date"
+            className={fieldControl}
+            value={to ?? ""}
+            aria-invalid={reversedDates || undefined}
+            aria-describedby={dateErrorId}
+            onChange={(e) => updateFilters({ to: e.target.value || undefined })}
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => void navigate({ search: {}, replace: true, resetScroll: false })}
+          className={`col-start-2 row-start-2 min-h-11 rounded-md px-2 text-sm font-semibold text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white sm:col-auto sm:row-auto sm:min-h-[42px] ${focusRing}`}
         >
-          {`rev ${manifest.revision} · latest ${manifest.latestGameDate}`}
-        </div>
-      </div>
-
-      <div className={kpiGrid}>
-        <KpiCard label="Games Baked" value={games.length} />
-        <KpiCard label="Q4 Collapses" value={collapseCount} subtitle="≥ 8-pt Q4 lead blown (v1-T8)" />
-        <KpiCard label="stats.nba.com Calls" value={0} subtitle="Static revision-pinned JSON" />
-      </div>
-
-      <section className="card flex flex-col gap-3 p-3 sm:p-4" aria-label="Game filters">
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Game type">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              aria-pressed={filter === f.id}
-              onClick={() => updateFilters({ filter: f.id === "all" ? undefined : f.id })}
-              className={`min-h-11 rounded-full border px-3 py-1 text-xs font-medium transition-colors sm:min-h-9 ${focusRing} ${
-                filter === f.id
-                  ? "border-amber-400/60 bg-amber-400/15 text-amber-200"
-                  : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500"
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        <div className="grid items-end gap-3 min-[380px]:grid-cols-2 sm:grid-cols-[minmax(0,11rem)_minmax(0,10rem)_minmax(0,10rem)_auto] sm:justify-start">
-          <label className="grid min-w-0 gap-1 text-sm text-zinc-300 min-[380px]:col-span-2 sm:col-span-1">
-            Team
-            <select className={fieldControl} value={team ?? ""} onChange={(e) => updateFilters({ team: e.target.value || undefined })}>
-              <option value="">All teams</option>
-              {team && !teams.includes(team) && <option value={team}>{team} (unavailable)</option>}
-              {teams.map((code) => <option key={code} value={code}>{code}</option>)}
-            </select>
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm text-zinc-300">
-            Start date
-            <input
-              type="date"
-              className={fieldControl}
-              value={from ?? ""}
-              aria-invalid={reversedDates || undefined}
-              aria-describedby={dateErrorId}
-              onChange={(e) => updateFilters({ from: e.target.value || undefined })}
-            />
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm text-zinc-300">
-            End date
-            <input
-              type="date"
-              className={fieldControl}
-              value={to ?? ""}
-              aria-invalid={reversedDates || undefined}
-              aria-describedby={dateErrorId}
-              onChange={(e) => updateFilters({ to: e.target.value || undefined })}
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => void navigate({ search: {}, replace: true, resetScroll: false })}
-            className={`min-h-11 justify-self-start rounded-md border border-zinc-700 px-2.5 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-100 sm:min-h-9 ${focusRing}`}
-          >
-            Reset filters
-          </button>
-        </div>
+          Reset filters
+        </button>
         {reversedDates && (
-          <p id={dateErrorId} className="text-sm text-amber-300">Start date must be on or before the end date.</p>
+          <p id={dateErrorId} className="col-span-full text-sm text-amber-300">Start date must be on or before the end date.</p>
         )}
       </section>
 
-      <p role="status" className="text-sm text-zinc-400">Showing {visible.length} of {games.length} games</p>
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <p role="status" className="text-xs text-zinc-300 sm:text-sm">Showing {visible.length} of {games.length} games</p>
+        <label className="flex items-center gap-2 text-sm">
+          <span className="hidden text-zinc-400 sm:inline">Sort by</span>
+          <select
+            aria-label="Sort games"
+            value={sort ?? "lead"}
+            onChange={(e) => updateFilters({ sort: e.target.value === "recent" ? "recent" : undefined })}
+            className="min-h-11 rounded-md bg-zinc-950 px-1 text-xs font-semibold sm:min-h-9 sm:text-sm"
+          >
+            <option value="lead">Biggest Q4 lead</option>
+            <option value="recent">Newest first</option>
+          </select>
+        </label>
+      </div>
 
       {visible.length === 0 ? (
         <div className="card p-6 text-sm text-zinc-400">
@@ -302,12 +292,18 @@ export function CollapseExplorerPage() {
           )}
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="card -mt-3 divide-y divide-zinc-800 overflow-hidden">
+          <div aria-hidden="true" className={`${gameGrid} stat-label hidden bg-zinc-800/40 px-5 py-3 md:grid`}>
+            <span>Date</span><span>Final score</span><span>Largest Q4 lead lost</span><span>Result</span><span className="w-24" />
+          </div>
           {visible.map((game) => (
-            <GameRow key={game.gameId} game={game} />
+            <GameRow key={game.gameId} game={game} maxLead={maxLead} filters={filters} />
           ))}
         </div>
       )}
+      <p data-testid="revision-meta" className="text-xs text-zinc-500">
+        Latest game {gameDateLabel(manifest.latestGameDate)} · <span className="inline-block font-mono">rev {manifest.revision}</span>
+      </p>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { getRouteApi, Link } from "@tanstack/react-router";
+import { getRouteApi, Link, useLocation } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   BakedShot,
@@ -19,13 +19,14 @@ import {
   sliceWindowPlays,
 } from "../../shared/window.js";
 import { DiagnosisPanel } from "../components/DiagnosisPanel.js";
+import { FinalScore, gameDateLabel, leadSummary } from "../components/GameSummary.js";
 import { HalfCourtSvg } from "../components/HalfCourtSvg.js";
 import { MarginStintTimeline } from "../components/MarginStintTimeline.js";
 import { PlayList } from "../components/PlayList.js";
 import { ShotDietSlope } from "../components/ShotDietSlope.js";
 import { getDiagnosisView } from "../data/diagnosis.js";
 import { GameNotFoundError, SkewExhaustedError } from "../data/revisionClient.js";
-import { formatSigned, type HalfCourtZone } from "../data/templates.js";
+import type { HalfCourtZone } from "../data/templates.js";
 import { useRevisionClient } from "../router.js";
 
 const routeApi = getRouteApi("/game/$gameId");
@@ -212,6 +213,39 @@ export function FilmRoomPage() {
   );
 }
 
+function SharePlay({ url, search }: { url: string; search: string }) {
+  const [result, setResult] = useState<"copied" | "manual" | null>(null);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setResult("copied");
+    } catch {
+      setResult("manual");
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
+      <button type="button" className="min-h-11 rounded-lg border border-zinc-700 px-3 font-medium hover:bg-zinc-800" onClick={copy}>
+        <span aria-live="polite">{result === "copied" ? "Link copied" : "Copy play link"}</span>
+      </button>
+      <code className="sr-only" data-testid="deep-link-url">{search}</code>
+      {result === "manual" && (
+        <label role="status" className="grid w-full gap-1 text-xs text-zinc-300">
+          Copy this link manually
+          <input
+            readOnly
+            value={url}
+            onFocus={(event) => event.target.select()}
+            className="min-h-11 min-w-0 rounded border border-zinc-700 bg-zinc-950 px-2"
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
 function FilmRoom({
   bundle,
   manifest,
@@ -222,6 +256,7 @@ function FilmRoom({
   leagueZoneFg: Record<HalfCourtZone, number> | undefined;
 }) {
   const search = routeApi.useSearch();
+  const explorerFilters = useLocation({ select: (location) => location.state.explorerFilters });
   const navigate = routeApi.useNavigate();
   const [expandedNotice, setExpandedNotice] = useState<string | null>(null);
   const [selectedStintKey, setSelectedStintKey] = useState<string | null>(null);
@@ -292,7 +327,7 @@ function FilmRoom({
 
   const updateSearch = useCallback(
     (patch: { claim?: FindingId; play?: number; range?: string; provider?: Provider }) => {
-      void navigate({ search: (prev) => ({ ...prev, ...patch }), replace: true });
+      void navigate({ search: (prev) => ({ ...prev, ...patch }), state: true, replace: true, resetScroll: false });
     },
     [navigate],
   );
@@ -358,74 +393,63 @@ function FilmRoom({
     bundle.unresolvedAssistPlayerCount > 0 && `${bundle.unresolvedAssistPlayerCount} unresolved assists`,
   ].filter((d): d is string => typeof d === "string");
 
-  const pill = "rounded-full border px-2.5 py-0.5 text-xs font-medium";
-
   return (
     <div className="flex flex-col gap-4" data-testid="film-room">
-      <section className="card flex flex-col gap-3 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Link to="/" className="mr-1 text-sm text-zinc-400 hover:text-zinc-100">
+      <header>
+        <div className="flex flex-wrap items-center justify-between gap-x-3">
+          <Link to="/" search={explorerFilters ?? {}} className="inline-flex min-h-11 items-center text-sm font-medium text-zinc-300 hover:text-white">
             ← Explorer
           </Link>
-          <span className={`${pill} border-zinc-700 bg-zinc-800 font-mono text-zinc-100`} data-testid="matchup-pill">
-            {`${bundle.away.tricode} ${bundle.finalScoreAway} @ ${bundle.home.tricode} ${bundle.finalScoreHome} (FINAL)`}
-          </span>
-          {collapseWindow.collapseDetected ? (
-            <span className={`${pill} border-amber-500/40 bg-amber-500/10 text-amber-300`}>
-              {`${focusTricode} Blew Peak ${formatSigned(collapseWindow.peakQ4Lead)} Q4 Lead`}
-            </span>
-          ) : (
-            <span className={`${pill} border-slate-500/40 bg-slate-500/10 text-slate-300`}>
-              {`No Q4 Collapse · Peak ${formatSigned(collapseWindow.peakQ4Lead)}`}
-            </span>
-          )}
-          <span
-            className={`${pill} border-zinc-700 bg-zinc-900 font-mono text-[11px] text-zinc-400`}
-            data-testid="game-revision-pill"
-          >
-            {`rev ${manifest.revision}`}
-          </span>
-          {disclosures.map((d) => (
-            <span key={d} className={`${pill} border-orange-500/30 bg-orange-500/5 text-[11px] text-orange-300`}>
-              {d}
-            </span>
+          <SharePlay key={deepLinkUrl} url={deepLinkUrl} search={deepLinkSearch} />
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="stat-label">Film Room · {gameDateLabel(bundle.gameDate)}</div>
+            <h1 data-testid="matchup-pill" className="page-title mt-1 flex flex-wrap items-baseline gap-2 max-sm:text-[32px]">
+              <FinalScore game={bundle} /> <span className="font-sans text-xs font-semibold text-zinc-400">(FINAL)</span>
+            </h1>
+          </div>
+          <p className="text-sm font-medium text-zinc-200 sm:text-base">
+            <strong className={collapseWindow.collapseDetected ? "text-amber-300" : "text-zinc-300"}>
+              {collapseWindow.collapseDetected ? "Q4 collapse" : "No collapse"}
+            </strong>
+            {" · "}{leadSummary(bundle, collapseWindow.peakQ4Lead)} in Q4
+          </p>
+        </div>
+        {disclosures.length > 0 && <p className="mt-2 text-sm text-orange-300">{disclosures.join(" · ")}</p>}
+        <nav aria-label="Film Room sections" className="mt-2 flex flex-wrap gap-x-5 text-sm font-semibold text-amber-300 lg:hidden">
+          {["Shots", "Findings", "Plays"].map((label) => (
+            <button
+              key={label}
+              type="button"
+              className="min-h-11 hover:underline"
+              onClick={() => {
+                const target = document.getElementById(label);
+                target?.focus({ preventScroll: true });
+                target?.scrollIntoView({ block: "start" });
+              }}
+            >
+              {label} ↓
+            </button>
           ))}
-        </div>
-        <div className="flex items-center gap-2 rounded-md border border-zinc-800 bg-zinc-950/60 px-2.5 py-1.5">
-          <span className="shrink-0 text-[11px] uppercase tracking-wide text-zinc-500">Deep link</span>
-          <code
-            className="scrollbar-thin min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-zinc-300"
-            data-testid="deep-link-url"
-          >
-            {deepLinkSearch}
-          </code>
-          <button
-            type="button"
-            onClick={() => void navigator.clipboard?.writeText(deepLinkUrl)}
-            className="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
-          >
-            Copy
-          </button>
-        </div>
-      </section>
+        </nav>
+      </header>
 
-      <section className="card p-4">
-        <MarginStintTimeline
-          bundle={bundle}
-          range={activeRange}
-          activePlayActionNumber={activePlayActionNumber}
-          citedActionNumbers={citedActionNumbers}
-          selectedStintKey={selectedStintKey}
-          onRangeChange={onRangeChange}
-          onSelectPlay={onSelectPlay}
-          onSelectStint={setSelectedStintKey}
-          onApplyPreset={onApplyPreset}
-          activePreset={activePreset}
-        />
-      </section>
+      <MarginStintTimeline
+        bundle={bundle}
+        range={activeRange}
+        activePlayActionNumber={activePlayActionNumber}
+        citedActionNumbers={citedActionNumbers}
+        selectedStintKey={selectedStintKey}
+        onRangeChange={onRangeChange}
+        onSelectPlay={onSelectPlay}
+        onSelectStint={setSelectedStintKey}
+        onApplyPreset={onApplyPreset}
+        activePreset={activePreset}
+      />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section className="card p-4">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+        <div id="Shots" tabIndex={-1} className="grid gap-4">
           <HalfCourtSvg
             shots={activeWindowShots}
             focusTeamTricode={focusTricode}
@@ -436,43 +460,50 @@ function FilmRoom({
             activePlayIsNonShot={activePlayIsNonShot}
             leagueZoneFg={leagueZoneFg}
           />
-        </section>
-        <section className="card p-4">
-          <DiagnosisPanel
-            bundle={bundle}
-            view={diagnosisView}
-            activeClaim={effectiveClaim}
-            activePlayActionNumber={activePlayActionNumber}
-            brushDiffersFromScope={brushDiffersFromScope}
-            expandedNotice={expandedNotice}
-            onProviderChange={onProviderChange}
-            onSelectClaim={onSelectClaim}
-            onSelectCitation={onSelectCitation}
-            onResetToScope={onResetToScope}
-          />
-        </section>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section className="card p-4">
+          {leagueZoneFg && (
+            <Link
+              to="/shots"
+              search={{ scope: "team", team: focusTricode, split: "q4", metric: "pps" }}
+              className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-700 text-sm font-semibold text-amber-300 hover:bg-zinc-800"
+            >
+              Explore {focusTricode} fourth-quarter shots this season →
+            </Link>
+          )}
           <ShotDietSlope
             q1ToQ3Shots={q1ToQ3Shots}
             activeWindowShots={activeWindowShots}
             activeWindowLabel={windowLabel}
             activeClaim={effectiveClaim}
           />
-        </section>
-        <section className="card p-4">
-          <PlayList
-            plays={windowPlays}
-            homeTricode={bundle.home.tricode}
-            awayTricode={bundle.away.tricode}
-            activePlayActionNumber={activePlayActionNumber}
-            citedActionNumbers={citedActionNumbers}
-            onSelectPlay={onSelectPlay}
-          />
-        </section>
+        </div>
+        <div className="grid min-w-0 gap-4">
+          <div id="Findings" tabIndex={-1}>
+            <DiagnosisPanel
+              bundle={bundle}
+              view={diagnosisView}
+              activeClaim={effectiveClaim}
+              activePlayActionNumber={activePlayActionNumber}
+              brushDiffersFromScope={brushDiffersFromScope}
+              expandedNotice={expandedNotice}
+              onProviderChange={onProviderChange}
+              onSelectClaim={onSelectClaim}
+              onSelectCitation={onSelectCitation}
+              onResetToScope={onResetToScope}
+            />
+          </div>
+          <div id="Plays" tabIndex={-1}>
+            <PlayList
+              plays={windowPlays}
+              homeTricode={bundle.home.tricode}
+              awayTricode={bundle.away.tricode}
+              activePlayActionNumber={activePlayActionNumber}
+              citedActionNumbers={citedActionNumbers}
+              onSelectPlay={onSelectPlay}
+            />
+          </div>
+        </div>
       </div>
+      <p data-testid="game-revision-pill" className="font-mono text-xs text-zinc-500">rev {manifest.revision}</p>
     </div>
   );
 }

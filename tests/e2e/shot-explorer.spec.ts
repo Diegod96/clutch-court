@@ -144,3 +144,44 @@ test.describe("Season Shot Explorer", () => {
     await expect(page.getByTestId("nav-film-room")).toHaveAttribute("aria-current", "page");
   });
 });
+
+test("browses a dense chart with one tab stop and clears a pin without Escape", async ({ page }) => {
+  await page.goto("/shots");
+  const marks = page.getByTestId("hex-layer").getByRole("button");
+  await expect(page.getByTestId("hex-layer").locator('[tabindex="0"]')).toHaveCount(1);
+  await marks.first().focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(marks.nth(1)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(marks.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Clear pin" }).click();
+  await expect(page.getByTestId("inspector-empty")).toBeVisible();
+});
+
+test("recovers from an empty hex filter without changing the selected team or split", async ({ page }) => {
+  await page.goto("/shots?scope=team&team=DEN&split=q4&metric=pps&minFga=100");
+  await expect(page.getByTestId("kpi-visible-hexes")).toHaveText("0");
+  await page.getByRole("button", { name: "Show all hexes" }).click();
+  await expectPressed(page, ["scope-team", "split-q4", "min-fga-1"]);
+  await expect(page.getByTestId("team-select")).toHaveValue("DEN");
+  await expectSplitView(page, DEN.splits.q4);
+});
+
+test("player search offers keyboard selection and a direct Tab into the shot map", async ({ page }) => {
+  await page.goto("/shots?scope=player");
+  const search = page.getByTestId("player-search");
+  await search.fill("murray");
+  const players = page.getByRole("listbox", { name: "Players" });
+  await expect(players.getByRole("option")).toHaveCount(2);
+  await expect(players.locator('[tabindex="0"]')).toHaveCount(1);
+  await search.press("Tab");
+  await expect(players.getByRole("option").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  const second = players.getByRole("option").nth(1);
+  await expect(second).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("hex-layer")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("hex-layer").getByRole("button").first()).toBeFocused();
+});

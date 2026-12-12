@@ -186,6 +186,23 @@ const rgb = (color: string | null) => {
 // ---------- Shot Explorer ----------
 
 describe("ShotExplorerPage (committed fixtures)", () => {
+  it("leaves modified arrow shortcuts to the browser while plain arrows move chart focus", async () => {
+    const { el } = await renderShots("/shots");
+    const marks = hexes(el);
+    const current = marks[1]!;
+    await act(async () => current.focus());
+    for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
+      for (const key of ["ArrowLeft", "ArrowRight"]) {
+        const event = new KeyboardEvent("keydown", { key, [modifier]: true, bubbles: true, cancelable: true });
+        await act(async () => { current.dispatchEvent(event); });
+        expect(event.defaultPrevented).toBe(false);
+        expect(document.activeElement).toBe(current);
+      }
+    }
+    await key(current, "ArrowLeft");
+    expect(document.activeElement).toBe(marks[0]);
+  });
+
   it("renders the League view: hexes, KPIs, and 5-zone counts match baselines.json", async () => {
     const { el } = await renderShots("/shots");
     expect(byTestId(el, "scope-league")?.getAttribute("aria-pressed")).toBe("true");

@@ -13,6 +13,7 @@ import {
   formatSigned,
   summarizeShots,
 } from "../data/templates.js";
+import { moveChartFocus } from "./moveChartFocus.js";
 import type { HalfCourtZone } from "../data/templates.js";
 
 export interface HalfCourtSvgProps {
@@ -90,23 +91,21 @@ export function HalfCourtSvg(props: HalfCourtSvgProps): JSX.Element {
   const cited = useMemo(() => new Set(citedActionNumbers), [citedActionNumbers]);
   const plotted = shots.filter((s) => s.zone !== "unknown");
 
+  const selected = plotted.find((shot) => shot.actionNumber === activePlayActionNumber);
+
   return (
-    <section className="rounded-lg border border-zinc-800 bg-zinc-900 p-3">
-      <header className="mb-2 flex items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold text-zinc-100">
-          Half-Court · {focusTeamTricode}{" "}
-          <span className="font-normal text-zinc-400">
-            · {windowLabel} · {summary.eligibleHalfCourtFga} FGA
-          </span>
-        </h3>
-        <span className="text-[10px] text-zinc-500">zone shade = FG% vs league</span>
+    <section className="card p-3 sm:p-4">
+      <header className="mb-3">
+        <h2 className="text-base font-semibold text-zinc-100">{focusTeamTricode} shot chart · {summary.eligibleHalfCourtFga} FGA</h2>
+        <p className="mt-1 text-xs text-zinc-300">{windowLabel}</p>
       </header>
 
       <svg
         viewBox="0 0 500 470"
-        role="img"
+        role="group"
         aria-label={`${focusTeamTricode} shot chart, ${windowLabel}`}
-        className="mx-auto block h-auto max-h-80 w-full"
+        aria-description="Use arrow keys to browse shots and Enter or Space to select a play."
+        className="mx-auto block h-auto max-h-96 w-full"
       >
         <rect x={0} y={0} width={500} height={470} className="fill-zinc-800/40" />
         <g pointerEvents="none">
@@ -132,45 +131,62 @@ export function HalfCourtSvg(props: HalfCourtSvgProps): JSX.Element {
         </g>
         <CourtLines />
 
-        {plotted.map((shot) => {
-          const cx = HOOP_X + (shot.xLegacy ?? 0);
-          const rawY = HOOP_Y + (shot.yLegacy ?? 0);
-          const cy = shot.isHeave ? Math.min(452, Math.max(10, rawY)) : Math.min(460, Math.max(10, rawY));
-          const isActive = shot.actionNumber === activePlayActionNumber;
-          const isCited = cited.has(shot.actionNumber);
-          const label = `#${shot.actionNumber} · ${formatPeriodLabel(shot.period)} ${formatClock(shot.secondsRemaining)} · ${shot.playerName} · ${
-            shot.isHeave ? "Heave (excluded)" : ZONE_LABELS[shot.zone].name
-          } · ${shot.isMade ? "Made" : "Missed"}`;
-          return (
-            <g
-              key={shot.actionNumber}
-              data-testid={`shot-marker-${shot.actionNumber}`}
-              className="cursor-pointer"
-              onClick={() => onSelectPlay(shot.actionNumber)}
-            >
-              <title>{label}</title>
-              {isActive && (
-                <circle cx={cx} cy={cy} r={19} className="fill-none stroke-sky-300" strokeWidth={2.5} strokeDasharray="5 4" />
-              )}
-              {isCited && <circle cx={cx} cy={cy} r={14} className="fill-none stroke-amber-400" strokeWidth={2.5} />}
-              {shot.isHeave ? (
-                <>
-                  <path d={xPath(cx, cy, 7)} className="fill-none stroke-zinc-400" strokeWidth={2.5} strokeDasharray="3 2" />
-                  <text x={cx + 12} y={cy + 4} className="fill-zinc-400 text-[13px] font-semibold tracking-wide">
-                    HEAVE
-                  </text>
-                </>
-              ) : shot.isMade ? (
-                <circle cx={cx} cy={cy} r={8} className="fill-emerald-500/80 stroke-emerald-300" strokeWidth={1.5} />
-              ) : (
-                <path d={xPath(cx, cy, 7)} className="fill-none stroke-rose-400" strokeWidth={3} strokeLinecap="round" />
-              )}
-              <circle cx={cx} cy={cy} r={14} fill="transparent" />
-            </g>
-          );
-        })}
+        <g>
+          {plotted.map((shot) => {
+            const cx = HOOP_X + (shot.xLegacy ?? 0);
+            const rawY = HOOP_Y + (shot.yLegacy ?? 0);
+            const cy = shot.isHeave ? Math.min(452, Math.max(10, rawY)) : Math.min(460, Math.max(10, rawY));
+            const isActive = shot.actionNumber === activePlayActionNumber;
+            const isCited = cited.has(shot.actionNumber);
+            const label = `#${shot.actionNumber} · ${formatPeriodLabel(shot.period)} ${formatClock(shot.secondsRemaining)} · ${shot.playerName} · ${
+              shot.isHeave ? "Heave (excluded)" : ZONE_LABELS[shot.zone].name
+            } · ${shot.isMade ? "Made" : "Missed"}`;
+            return (
+              <g
+                key={shot.actionNumber}
+                data-testid={`shot-marker-${shot.actionNumber}`}
+                role="button"
+                tabIndex={shot === (selected ?? plotted[0]) ? 0 : -1}
+                aria-label={label}
+                aria-pressed={isActive}
+                className="cursor-pointer focus-visible:outline-sky-300"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    onSelectPlay(shot.actionNumber);
+                  } else moveChartFocus(event);
+                }}
+                onClick={() => onSelectPlay(shot.actionNumber)}
+              >
+                <title>{label}</title>
+                {isActive && (
+                  <circle cx={cx} cy={cy} r={19} className="fill-none stroke-sky-300" strokeWidth={2.5} strokeDasharray="5 4" />
+                )}
+                {isCited && <circle cx={cx} cy={cy} r={14} className="fill-none stroke-amber-400" strokeWidth={2.5} />}
+                {shot.isHeave ? (
+                  <>
+                    <path d={xPath(cx, cy, 7)} className="fill-none stroke-zinc-400" strokeWidth={2.5} strokeDasharray="3 2" />
+                    <text x={cx + 12} y={cy + 4} className="fill-zinc-400 text-[13px] font-semibold tracking-wide">
+                      HEAVE
+                    </text>
+                  </>
+                ) : shot.isMade ? (
+                  <circle cx={cx} cy={cy} r={8} className="fill-emerald-500/80 stroke-emerald-300" strokeWidth={1.5} />
+                ) : (
+                  <path d={xPath(cx, cy, 7)} className="fill-none stroke-rose-400" strokeWidth={3} strokeLinecap="round" />
+                )}
+                <circle cx={cx} cy={cy} r={14} fill="transparent" />
+              </g>
+            );
+          })}
+        </g>
       </svg>
 
+      <p data-testid="selected-shot" aria-live="polite" className="mt-3 text-center text-sm text-zinc-200">
+        {selected
+          ? `#${selected.actionNumber} · ${formatPeriodLabel(selected.period)} ${formatClock(selected.secondsRemaining)} · ${selected.playerName} · ${selected.isMade ? "Made" : "Missed"} ${selected.shotValue}PT`
+          : "Select a shot to see the player, time and result."}
+      </p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
         {HALF_COURT_ZONES.map((zone) => {
           const tally = summary.zones[zone];
@@ -207,11 +223,12 @@ export function HalfCourtSvg(props: HalfCourtSvgProps): JSX.Element {
         )}
       </div>
 
-      <div className="mt-1.5 flex min-h-4 justify-center text-[11px] text-zinc-400">
+      <p className="mt-2 text-center text-xs text-zinc-400">Zone color shows FG% vs. league. Red is higher, blue is lower.</p>
+      <div className="mt-2 flex min-h-4 justify-center text-xs text-zinc-400">
         {activePlayIsNonShot && activePlayActionNumber !== null ? (
-          <span>#{activePlayActionNumber} is a non-shot play — shown on the timeline and play list</span>
+          <span>#{activePlayActionNumber} is a non-shot play. See the timeline and play list.</span>
         ) : (
-          <span className="flex items-center gap-3">
+          <span className="flex flex-wrap items-center justify-center gap-2">
             <span className="flex items-center gap-1">
               <span className="inline-block size-2 rounded-full bg-emerald-500" /> made
             </span>

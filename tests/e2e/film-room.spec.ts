@@ -238,6 +238,10 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
 
     // --- Keyboard: start handle walks clock groups (Shift) and single events (plain arrows). ---
     await start.focus();
+    for (const modifier of ["altKey", "ctrlKey", "metaKey"]) {
+      await start.dispatchEvent("keydown", { key: "ArrowRight", [modifier]: true });
+      await expect(start).toHaveAttribute("aria-valuenow", "530");
+    }
     await pressAndExpect(start, "Shift+ArrowRight", 532); // Q4 11:04 group [532] (from the 11:09 group [530, 531])
     await pressAndExpect(start, "Shift+ArrowRight", 534); // Q4 10:43 group [534, 535]
     await pressAndExpect(start, "Shift+ArrowRight", 536); // Q4 10:34 group [536, 538, 539]
@@ -512,4 +516,47 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     await expect(detail).toContainText("excluded from on/off");
     await expect(detail).toContainText("DUPLICATE_OR_MISSING_PLAYER");
   });
+});
+
+test("a keyboard-selected shot updates the shared play and links to that team's Q4 profile", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (url: string) => sessionStorage.setItem("copied-play", url) },
+    });
+  });
+  await openFilmRoom(page);
+  const shot = page.getByTestId("shot-marker-540");
+  await shot.press("Enter");
+  await expect(shot).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("selected-shot")).toContainText("#540 · Q4 10:20");
+  await expect(page.getByTestId("play-row-540")).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "Copy play link" }).click();
+  await expect(page.getByText("Link copied")).toBeVisible();
+  const copied = await page.evaluate(() => sessionStorage.getItem("copied-play"));
+  expect(copied).toBe(`${new URL(page.url()).origin}/game/${DEN_NOP}?claim=rim_share_drop&play=540&range=530-807&provider=anthropic`);
+  await page.getByRole("link", { name: /Explore NOP fourth-quarter shots/ }).click();
+  await expect(page.getByTestId("team-select")).toHaveValue("NOP");
+  await expect(page.getByTestId("split-q4")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a denied clipboard leaves the complete play link available for manual copy", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+  });
+  await openFilmRoom(page);
+  await page.getByRole("button", { name: "Copy play link" }).click();
+  const link = page.getByLabel("Copy this link manually");
+  await expect(link).toHaveValue(/\/game\/0022600110\?claim=rim_share_drop&play=534&range=530-807&provider=anthropic$/);
+});
+
+test("keeps keyboard focus on the current play when browsing the play list", async ({ page }) => {
+  await openFilmRoom(page);
+  const list = page.getByTestId("play-list");
+  await expect(list.locator('[tabindex="0"]')).toHaveCount(1);
+  await page.getByTestId("play-row-534").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByTestId("play-row-535")).toBeFocused();
+  await page.keyboard.press("k");
+  await expect(page.getByTestId("play-row-534")).toBeFocused();
+  await expect(page.getByTestId("play-row-534")).toHaveAttribute("aria-selected", "true");
 });
