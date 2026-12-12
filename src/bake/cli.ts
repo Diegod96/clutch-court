@@ -349,6 +349,9 @@ async function materializeRevision(rev: string, candidate: RevisionCandidate): P
   for (const g of index.games) {
     const b = GameBundleSchema.parse(await readArtifact(`games/${g.gameId}.json`));
     if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
+    if (stableStringify(g) !== stableStringify(gameIndexEntry(b))) {
+      throw new Error(`index entry for ${g.gameId} disagrees with its game bundle`);
+    }
     games.push(b);
   }
   const teams: TeamShotProfile[] = [];
