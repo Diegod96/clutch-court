@@ -9,6 +9,7 @@ import type {
 
 export const MAX_CLAIMS = 4;
 export const MAX_EXAMPLE_ACTIONS = 3;
+export const DOSSIER_BASELINE_LABEL = "Q1–Q3";
 
 export type ViolationCode =
   | "SCHEMA_PARSE_FAILED"
@@ -109,6 +110,15 @@ function synthesizeClaim(finding: DossierFinding, plays: ReadonlySet<number> | n
   return actions.length === 0
     ? null
     : { findingId: finding.findingId, templateId, exampleActionNumbers: actions.slice(0, MAX_EXAMPLE_ACTIONS) };
+}
+
+/** One display card for each finding with a citation present in the game. */
+export function buildDossierClaims(dossier: CollapseDossier, playActionNumbers: readonly number[]): PublishedClaim[] {
+  const plays = new Set(playActionNumbers);
+  return dossier.findings.flatMap((finding) => {
+    const claim = synthesizeClaim(finding, plays);
+    return claim ? [claim] : [];
+  });
 }
 
 /**

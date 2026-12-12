@@ -209,7 +209,7 @@ describe("diagnoseDossier runner queue matrix", () => {
 describe("server-owned claim templates", () => {
   const label = "the final 6:12 of Q4";
   const CORE: Record<FindingId, string> = {
-    rim_share_drop: `Shots at the rim fell to 2/10 (20.0%) in ${label}, against 12/30 (40.0%) earlier in the game, a -20.0 point change`,
+    rim_share_drop: `Shots at the rim fell to 2/10 (20.0%) in ${label}, against 12/30 (40.0%) in Q1–Q3, a -20.0 point change`,
     midrange_surge: `Midrange attempts rose to 6/10 (60.0%) in ${label}, against 6/30 (20.0%) earlier in the game, a +40.0 point change`,
     three_point_cold_spell: `Three-point shooting went 1/8 (12.5%) in ${label}, against 9/24 (37.5%) earlier in the game, a -25.0 point change`,
     turnover_spike: `Turnovers rose to 4/12 (33.3%) in ${label}, against 5/40 (12.5%) earlier in the game, a +20.8 point change`,

@@ -1,5 +1,6 @@
 import { Tabs } from "@base-ui/react/tabs";
 import type { JSX } from "react";
+import { SCRIPTED_DIAGNOSIS_MODELS } from "../../shared/diagnosisProvenance.js";
 import type { FindingId, GameBundle, Provider, PublishedClaim } from "../../shared/schemas.js";
 import type { getDiagnosisView } from "../data/diagnosis.js";
 import { getCollapseScopeLabel, getFallbackReasonLabel, renderClaimFromDossier } from "../data/templates.js";
@@ -142,6 +143,7 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
     onResetToScope,
   } = props;
   const fallbackLabel = activeDiagnosis ? getFallbackReasonLabel(activeDiagnosis.fallbackReason) : null;
+  const scripted = activeDiagnosis && activeDiagnosis.modelId === SCRIPTED_DIAGNOSIS_MODELS[activeDiagnosis.provider];
   const showTabs = diagnoses.length > 1;
   const claimListProps = { bundle, activeClaim, activePlayActionNumber, onSelectClaim, onSelectCitation };
 
@@ -181,6 +183,11 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
           >
             {`Scope: ${getCollapseScopeLabel(bundle)}`}
           </span>
+          {scripted && (
+            <span className="rounded-full border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-300">
+              {`Scripted example · ${PROVIDER_LABELS[activeDiagnosis.provider]}`}
+            </span>
+          )}
           {fallbackLabel && (
             <span
               data-testid="fallback-badge"
@@ -240,7 +247,7 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
             <span className="font-bold text-emerald-400">✓</span>
             {" Play citations verified against the Collapse Dossier"}
           </span>
-          {activeDiagnosis?.fallbackReason === null && (
+          {!scripted && activeDiagnosis?.fallbackReason === null && (
             <span className="font-mono text-zinc-500">
               {`AI selection · ${PROVIDER_LABELS[activeDiagnosis.provider]} · ${activeDiagnosis.modelId}`}
             </span>

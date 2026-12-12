@@ -26,8 +26,8 @@ import { type DuckDbBakeResult, gameIndexEntry, runDuckDbBake, SCHEMA_VERSION } 
 import { buildSeasonShotArtifacts } from "./seasonShots.js";
 import {
   type BakeSources,
+  DEFAULT_FIXTURE_GAME_DATES,
   DEFAULT_SEASON,
-  FIXTURE_GAME_DATES,
   LIVE_UPSTREAM_PREFIX,
   fetchLiveSources,
   isSeasonEndYear,
@@ -390,7 +390,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   // Gate 1: every default positive fixture must bake ok.
   if (usingDefaultFixtures) {
     const ok = new Set(result.games.map((g) => g.gameId));
-    for (const gameId of Object.keys(FIXTURE_GAME_DATES)) {
+    for (const gameId of Object.keys(DEFAULT_FIXTURE_GAME_DATES)) {
       const st = result.statuses.find((s) => s.gameId === gameId);
       if (!ok.has(gameId)) reasons.push(`positive fixture ${gameId} is ${st ? `${st.status}${st.code ? ` (${st.code})` : ""}` : "missing"}`);
     }

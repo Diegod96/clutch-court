@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { test as base, expect, type Locator, type Page } from "@playwright/test";
-import type { GameBundle } from "../../src/shared/schemas.js";
+import { type GameBundle, GameBundleSchema, type Provider } from "../../src/shared/schemas.js";
 
 /**
  * Gate 3: Dense-Q4 browser acceptance against the committed DuckDB revision named in `public/manifest.json`
@@ -27,12 +27,18 @@ const test = base.extend<{ pageErrors: string[] }>({
 const DEN_NOP = "0022600110";
 const INDEX_GAME_IDS = ["0022600110", "0022600335", "0022600181", "0022600203"] as const;
 
-async function usePublishedProviders(page: Page, providers: readonly string[]): Promise<void> {
+async function useFilmRoomBundle(page: Page, transform: (bundle: GameBundle) => GameBundle): Promise<void> {
   const path = `/revisions/${REVISION}/games/${DEN_NOP}.json`;
-  const bundle = JSON.parse(readFileSync(new URL(`../../public${path}`, import.meta.url), "utf8")) as GameBundle;
-  const diagnoses = bundle.diagnoses.filter(({ provider }) => providers.includes(provider));
-  await page.route(`**${path}`, (route) => route.fulfill({ json: { ...bundle, diagnoses } }));
+  const bundle = GameBundleSchema.parse(JSON.parse(readFileSync(new URL(`../../public${path}`, import.meta.url), "utf8")));
+  const response = GameBundleSchema.parse(transform(bundle));
+  await page.route(`**${path}`, (route) => route.fulfill({ json: response }));
 }
+
+const usePublishedProviders = (page: Page, providers: readonly Provider[]) =>
+  useFilmRoomBundle(page, (bundle) => ({
+    ...bundle,
+    diagnoses: bundle.diagnoses.filter(({ provider }) => providers.includes(provider)),
+  }));
 
 type Zone = "rim" | "non_rim_paint" | "midrange" | "corner_3" | "above_break_3";
 type ZoneGolden = Record<Zone, string>;
@@ -348,12 +354,15 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     const claudeTab = page.getByRole("tab", { name: /Claude/i });
     const gptTab = page.getByRole("tab", { name: /GPT/i });
     await expect(claudeTab).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText("Scripted example · Claude")).toBeVisible();
+    await expect(page.getByText("AI selection", { exact: false })).toHaveCount(0);
     expect(await claimCardIds(page)).toEqual(["rim_share_drop", "three_point_cold_spell", "assist_rate_drop", "lineup_stint_swing"]);
     const claudeBadges = await metricBadges(page);
 
     await gptTab.click();
     await expectSearch(page, { provider: "openai" });
     await expect(gptTab).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText("Scripted example · GPT")).toBeVisible();
     await expect(page.locator('[data-testid^="claim-card-"]').first()).toHaveAttribute("data-testid", "claim-card-three_point_cold_spell");
     expect(await claimCardIds(page)).toEqual(["three_point_cold_spell", "rim_share_drop", "lineup_stint_swing", "assist_rate_drop"]);
     const gptBadges = await metricBadges(page);
@@ -388,10 +397,82 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     await expect(page.getByTestId("play-row-534")).toHaveAttribute("aria-selected", "true");
   });
 
+  test("resolves missing and stale plays to visible evidence, then to the first visible play", async ({ page }) => {
+    await usePublishedProviders(page, []);
+    const cases = [
+      { query: "?range=661-707", range: "661-707", play: 688, claim: "assist_rate_drop" },
+      { query: "?range=661-707&play=999999", range: "661-707", play: 688, claim: "assist_rate_drop" },
+      { query: "?range=661-707&play=534", range: "661-707", play: 688, claim: "assist_rate_drop" },
+      { query: "?range=661-670", range: "661-670", play: 661, claim: "rim_share_drop" },
+    ];
+    for (const { query, range, play, claim } of cases) {
+      await openFilmRoom(page, query);
+      await expect(page.getByTestId(`play-row-${play}`)).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("timeline-needle")).toContainText(`#${play}`);
+      await expect(page.getByTestId("deep-link-url")).toHaveText(`?claim=${claim}&play=${play}&range=${range}`);
+      await expect(page.getByTestId("expanded-window-notice")).toHaveCount(0);
+    }
+  });
+
+  test("preserves the inferred finding when selecting or stepping through plays", async ({ page }) => {
+    await usePublishedProviders(page, []);
+    const row = page.getByTestId("play-row-688");
+    const link = page.getByTestId("deep-link-url");
+    const expected = "?claim=assist_rate_drop&play=688&range=661-707";
+    await openFilmRoom(page, "?range=661-707");
+    await expect(link).toHaveText(expected);
+    await row.click();
+    await expectSearch(page, { play: "688", claim: "assist_rate_drop" });
+    await expect(link).toHaveText(expected);
+    await expect(row.getByTitle("Cited by a claim")).toBeVisible();
+
+    await openFilmRoom(page, "?range=661-707");
+    await page.getByRole("button", { name: "Next play (j)" }).click();
+    await expect(row).toHaveAttribute("aria-selected", "false");
+    await expect(page.getByTestId("claim-card-assist_rate_drop")).toHaveAttribute("data-active", "true");
+    await page.getByRole("button", { name: "Previous play (k)" }).click();
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    await expect(row.getByTitle("Cited by a claim")).toBeVisible();
+    await expect(link).toHaveText(expected);
+  });
+
+  test("renders a fifth deterministic finding and restores its citation from the shared link", async ({ page }) => {
+    await useFilmRoomBundle(page, (bundle) => ({
+      ...bundle,
+      diagnoses: [],
+      dossier: {
+        ...bundle.dossier,
+        findings: [...bundle.dossier.findings, {
+          findingId: "turnover_spike",
+          teamId: bundle.dossier.teamId,
+          window: bundle.dossier.findings[0]!.window,
+          metric: {
+            kind: "rate",
+            window: { numerator: 3, denominator: 10, value: 0.3 },
+            baseline: { numerator: 3, denominator: 30, value: 0.1 },
+            delta: 0.2,
+          },
+          allowedTemplateIds: ["primary_driver"],
+          eligibleActionNumbers: [572],
+        }],
+      },
+    }));
+    await openFilmRoom(page, "?range=661-707");
+    await expect(page.locator('[data-testid^="claim-card-"]')).toHaveCount(5);
+    await page.getByTestId("claim-card-turnover_spike").getByTestId("citation-chip-572").click();
+    await expect(page.getByTestId("expanded-window-notice")).toContainText("#572");
+    const shared = page.getByTestId("deep-link-url");
+    await expect(shared).toHaveText("?claim=turnover_spike&play=572&range=530-807");
+
+    await openFilmRoom(page, await shared.innerText());
+    await expect(page.getByTestId("claim-card-turnover_spike")).toHaveAttribute("data-active", "true");
+    await expect(page.getByTestId("play-row-572")).toHaveAttribute("aria-selected", "true");
+  });
+
   test("uses the sole published diagnosis when a link requests a missing provider", async ({ page }) => {
     await usePublishedProviders(page, ["openai"]);
     await openFilmRoom(page, "?provider=anthropic");
-    await expect(page.getByText("AI selection · GPT · gpt-5.4")).toBeVisible();
+    await expect(page.getByText("Scripted example · GPT")).toBeVisible();
     await expect(page.getByRole("tablist", { name: "Diagnosis provider" })).toHaveCount(0);
     await expect(page.getByTestId("claim-card-three_point_cold_spell")).toHaveAttribute("data-active", "true");
   });

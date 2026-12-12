@@ -1,3 +1,4 @@
+import { DOSSIER_BASELINE_LABEL } from "../../shared/diagnosisClaims.js";
 import type {
   CollapseDossier,
   DossierFinding,
@@ -32,14 +33,14 @@ function swingMetric(f: DossierFinding) {
   return f.metric;
 }
 
-const rateSentence = (subject: string, f: DossierFinding) => {
+const rateSentence = (subject: string, f: DossierFinding, baseline = "earlier in the game") => {
   const m = rateMetric(f);
-  return `${subject} ${ratio(m.window)} in ${f.window.label}, against ${ratio(m.baseline)} earlier in the game${points(m.delta)}`;
+  return `${subject} ${ratio(m.window)} in ${f.window.label}, against ${ratio(m.baseline)} ${baseline}${points(m.delta)}`;
 };
 
 /** One core sentence per finding, built only from deterministic metric numbers and the window label. */
 const FINDING_SENTENCES: Record<FindingId, (f: DossierFinding) => string> = {
-  rim_share_drop: (f) => rateSentence("Shots at the rim fell to", f),
+  rim_share_drop: (f) => rateSentence("Shots at the rim fell to", f, `in ${DOSSIER_BASELINE_LABEL}`),
   midrange_surge: (f) => rateSentence("Midrange attempts rose to", f),
   three_point_cold_spell: (f) => rateSentence("Three-point shooting went", f),
   turnover_spike: (f) => rateSentence("Turnovers rose to", f),

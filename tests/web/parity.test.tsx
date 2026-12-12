@@ -179,6 +179,17 @@ describe("renderClaimFromDossier", () => {
       renderClaimFromDossier({ ...claim, findingId: "turnover_spike", exampleActionNumbers: [534] }, bundle.dossier, bundle),
     ).toBeNull();
   });
+
+  it.each(["primary_driver", "compounding_factor", "turning_point"] as const)(
+    "identifies the Q1–Q3 rim-share baseline in the %s template",
+    (templateId) => {
+      const claim = { findingId: "rim_share_drop" as const, templateId, exampleActionNumbers: [534] };
+      const rendered = renderClaimFromDossier(claim, bundle.dossier, bundle);
+      expect(rendered?.prose).toContain("Q1–Q3");
+      expect(rendered?.prose).toContain("41.7%");
+      expect(rendered?.prose).toContain("15.4%");
+    },
+  );
 });
 
 // ---------- Component rendering ----------
@@ -310,7 +321,8 @@ describe("DiagnosisPanel", () => {
     expect(tab(el, "Claude")?.getAttribute("aria-selected")).toBe("true");
     expect(tab(el, "GPT")?.getAttribute("aria-selected")).toBe("false");
     expect(byTestId(el, "claim-card-rim_share_drop")).not.toBeNull();
-    expect(el.textContent).toContain("claude-sonnet-5-5");
+    expect(el.textContent).toContain("Scripted example · Claude");
+    expect(el.textContent).not.toContain("AI selection");
     expect(byTestId(el, "diagnosis-scope-pill")?.textContent).toBe("Scope: Collapse window · Q4 11:09 – OT 0:00");
 
     await act(async () => {
@@ -322,7 +334,8 @@ describe("DiagnosisPanel", () => {
       mounted?.root.render(<DiagnosisPanel {...baseProps} bundle={bundle} view={getDiagnosisView(bundle, "openai")} onProviderChange={onProviderChange} />);
     });
     expect(tab(el, "GPT")?.getAttribute("aria-selected")).toBe("true");
-    expect(el.textContent).toContain("gpt-5.4");
+    expect(el.textContent).toContain("Scripted example · GPT");
+    expect(el.textContent).not.toContain("AI selection");
     const firstCard = el.querySelector('[data-testid^="claim-card-"]');
     expect(firstCard?.getAttribute("data-testid")).toBe("claim-card-three_point_cold_spell");
 
@@ -376,14 +389,24 @@ describe("DiagnosisPanel", () => {
     expect(onSelectCitation).toHaveBeenCalledExactlyOnceWith("rim_share_drop", 534);
   });
 
-  it("discloses a provider fallback without attributing the cards to its model", async () => {
-    const gpt = bundle.diagnoses.find((diagnosis) => diagnosis.provider === "openai")!;
-    const game: GameBundle = { ...bundle, diagnoses: [{ ...gpt, fallbackReason: "BUDGET_DEFERRED" }] };
+  it("attributes a successful published provider diagnosis to its model", async () => {
+    const example = bundle.diagnoses.find((diagnosis) => diagnosis.provider === "openai")!;
+    const game: GameBundle = { ...bundle, diagnoses: [{ ...example, modelId: "gpt-5.4" }] };
     const el = await mount(<DiagnosisPanel {...baseProps} bundle={game} view={getDiagnosisView(game, "anthropic")} onProviderChange={noop} />);
 
-    expect(byTestId(el, "fallback-badge")?.textContent).toContain("GPT · AI budget deferred");
+    expect(el.textContent).toContain("AI selection · GPT · gpt-5.4");
+    expect(el.textContent).not.toContain("Scripted example");
+  });
+
+  it.each(["BUDGET_DEFERRED", "VALIDATION_EXHAUSTED"] as const)("labels the %s fallback", async (fallbackReason) => {
+    const example = bundle.diagnoses.find((diagnosis) => diagnosis.provider === "openai")!;
+    const game: GameBundle = { ...bundle, diagnoses: [{ ...example, modelId: "gpt-5.4", fallbackReason }] };
+    const el = await mount(<DiagnosisPanel {...baseProps} bundle={game} view={getDiagnosisView(game, "anthropic")} onProviderChange={noop} />);
+
+    expect(byTestId(el, "fallback-badge")?.textContent).toMatch(/^GPT · .*Deterministic fallback applied$/);
     expect(byTestId(el, "claim-card-three_point_cold_spell")).not.toBeNull();
-    expect(el.textContent).not.toContain(gpt.modelId);
+    expect(el.textContent).not.toContain("AI selection");
+    expect(el.textContent).not.toContain("Scripted example");
     expect(el.querySelector('[role="tablist"]')).toBeNull();
   });
 });
