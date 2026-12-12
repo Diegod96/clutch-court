@@ -146,6 +146,12 @@ interface RevisionData {
 const isUrl = (s: string) => /^https?:\/\//i.test(s);
 const trimSlash = (s: string) => s.replace(/\/+$/, "");
 
+function assertPreviousOptions(options: BakeCliOptions): void {
+  if ([options.prevOrigin, options.prevDir, options.prevManifest].filter(Boolean).length > 1) {
+    throw new BakeUsageError("choose one of --prev-origin, --prev-dir, or --prev-manifest");
+  }
+}
+
 async function fetchJson(url: string, fetchImpl: typeof fetch): Promise<unknown> {
   const res = await fetchImpl(url);
   if (!res.ok) throw new Error(`GET ${url} -> ${res.status}`);
@@ -233,30 +239,6 @@ async function readPreviousManifest(
   ]);
 }
 
-/**
- * Parses an optional `baselines.json` and loads every team file it lists. Absent -> null (legacy Slice 1).
- * Present -> fail closed on a revision mismatch, corrupt JSON (including literal `null`), or any missing/invalid team file.
- */
-async function loadSeason(rev: string, rawBaselines: unknown, readTeam: (tricode: string) => Promise<unknown>): Promise<SeasonData | null> {
-  if (rawBaselines === undefined) return null;
-  const baselines = SeasonBaselinesSchema.parse(rawBaselines);
-  if (baselines.revision !== rev) throw new Error(`baselines.json revision ${baselines.revision} != ${rev}`);
-  const teams: TeamShotProfile[] = [];
-  for (const t of baselines.teams) {
-    const profile = TeamShotProfileSchema.parse(await readTeam(t.tricode));
-    if (profile.revision !== rev || profile.tricode !== t.tricode || profile.teamId !== t.teamId) {
-      throw new Error(`teams/${t.tricode}.json has revision ${profile.revision} tricode ${profile.tricode} teamId ${profile.teamId}`);
-    }
-    teams.push(profile);
-  }
-  return { baselines, teams };
-}
-
-interface RevisionSource {
-  label: string;
-  load(rev: string): Promise<RevisionData | null>;
-}
-
 function readIndex(raw: unknown, rev: string): GameIndex {
   const index = GameIndexSchema.parse(raw);
   if (index.revision !== rev) throw new Error(`index.json revision ${index.revision} != ${rev}`);
@@ -266,84 +248,219 @@ function readIndex(raw: unknown, rev: string): GameIndex {
   return index;
 }
 
-async function assertArtifactInventory(dir: string, filenames: readonly string[]): Promise<void> {
-  const directory = await pathStat(dir);
-  if (filenames.length === 0 && !directory) return;
-  if (!directory?.isDirectory()) throw new Error(`missing or invalid artifact directory ${dir}`);
-  const expected = new Set(filenames);
-  const entries = await readdir(dir, { withFileTypes: true });
-  if (entries.length !== expected.size || entries.some((entry) => !entry.isFile() || !expected.has(entry.name))) {
-    throw new Error(`artifact inventory in ${dir} does not match its revision metadata`);
-  }
+interface RevisionEvidence {
+  gameIds: Set<string>;
+  teams: Set<string>;
+  modern: boolean;
+  declaredGames: number;
 }
 
-async function readRevisionDir(dir: string, rev: string): Promise<RevisionData | null> {
+interface RevisionCandidate {
+  index: GameIndex | null;
+  baselines: SeasonBaselines | null;
+  evidence: RevisionEvidence;
+  problems: string[];
+  readArtifact(path: string): Promise<unknown>;
+}
+
+interface RevisionSource {
+  label: string;
+  inspect(rev: string): Promise<RevisionCandidate | null>;
+}
+
+async function artifactInventory(dir: string, problems: string[]): Promise<string[]> {
+  const directory = await pathStat(dir);
+  if (!directory) return [];
+  if (!directory.isDirectory()) {
+    problems.push(`invalid artifact directory ${dir}`);
+    return [];
+  }
+  const entries = await readdir(dir, { withFileTypes: true });
+  if (entries.some((entry) => !entry.isFile())) problems.push(`unexpected non-file artifact in ${dir}`);
+  return entries.map((entry) => entry.name);
+}
+
+async function inspectRevision(
+  rev: string,
+  readArtifact: RevisionCandidate["readArtifact"],
+  readBaselines: () => Promise<unknown>,
+  local?: { games: string[]; teams: string[]; hasBaselines: boolean; problems: string[] },
+): Promise<RevisionCandidate> {
+  const problems = local?.problems ?? [];
+  const evidence: RevisionEvidence = {
+    gameIds: new Set((local?.games ?? []).filter((file) => /^\d{10}\.json$/i.test(file)).map((file) => file.slice(0, -5))),
+    teams: new Set((local?.teams ?? []).filter((file) => /^[A-Z]{2,4}\.json$/i.test(file)).map((file) => file.slice(0, -5).toUpperCase())),
+    modern: Boolean(local?.hasBaselines || local?.teams.length),
+    declaredGames: 0,
+  };
+  let index: GameIndex | null = null;
+  let baselines: SeasonBaselines | null = null;
+  try {
+    index = readIndex(await readArtifact("index.json"), rev);
+    for (const game of index.games) evidence.gameIds.add(game.gameId);
+  } catch (err) {
+    problems.push(`index.json: ${String(err)}`);
+  }
+  try {
+    const raw = await readBaselines();
+    if (raw !== undefined) {
+      evidence.modern = true;
+      const parsed = SeasonBaselinesSchema.parse(raw);
+      if (parsed.revision !== rev) throw new Error(`revision ${parsed.revision} != ${rev}`);
+      baselines = parsed;
+      evidence.declaredGames = baselines.gameCount;
+      for (const team of baselines.teams) evidence.teams.add(team.tricode);
+    }
+  } catch (err) {
+    problems.push(`baselines.json: ${String(err)}`);
+  }
+  if (baselines && index && baselines.gameCount !== index.games.length) {
+    problems.push(`baselines.json gameCount ${baselines.gameCount} != indexed game count ${index.games.length}`);
+  }
+  if (local) {
+    const indexedGames = index?.games.map((game) => `${game.gameId}.json`) ?? [];
+    const indexedTeams = baselines?.teams.map((team) => `${team.tricode}.json`) ?? [];
+    for (const [name, actual, expected] of [["games", local.games, indexedGames], ["teams", local.teams, indexedTeams]] as const) {
+      if (actual.length !== expected.length || !expected.every((file) => actual.includes(file))) {
+        problems.push(`${name}/ inventory does not match revision metadata`);
+      }
+    }
+  }
+  return { index, baselines, evidence, problems, readArtifact };
+}
+
+async function inspectRevisionDir(dir: string, rev: string): Promise<RevisionCandidate | null> {
   if (!(await pathStat(dir))) return null;
   if (basename(resolveOutputPath(dir)) !== rev) throw new Error(`incorrect revision directory spelling: ${dir}`);
   const entries = await readdir(dir, { withFileTypes: true });
   assertEntrySpellings(dir, entries.map((entry) => entry.name), ["index.json", "games", "baselines.json", "teams"]);
-  if (!entries.some((entry) => entry.name === "index.json" && entry.isFile())) return null;
-  const index = readIndex(await readJson(join(dir, "index.json")), rev);
-  await assertArtifactInventory(join(dir, "games"), index.games.map((game) => `${game.gameId}.json`));
+  const problems: string[] = [];
+  const games = await artifactInventory(join(dir, "games"), problems);
+  const teams = await artifactInventory(join(dir, "teams"), problems);
+  const hasBaselines = entries.some((entry) => entry.name === "baselines.json");
+  return inspectRevision(rev, (path) => readJson(join(dir, path)), () => readOptionalJson(join(dir, "baselines.json")),
+    { games, teams, hasBaselines, problems });
+}
+
+async function materializeRevision(rev: string, candidate: RevisionCandidate): Promise<RevisionData> {
+  const { index, baselines, problems, readArtifact } = candidate;
+  if (!index || problems.length > 0) throw new Error(problems.join(". ") || "index.json is missing");
   const games: GameBundle[] = [];
   for (const g of index.games) {
-    const b = GameBundleSchema.parse(await readJson(join(dir, "games", `${g.gameId}.json`)));
+    const b = GameBundleSchema.parse(await readArtifact(`games/${g.gameId}.json`));
     if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
     games.push(b);
   }
-  const season = await loadSeason(rev, await readOptionalJson(join(dir, "baselines.json")), (tri) =>
-    readJson(join(dir, "teams", `${tri}.json`)),
-  );
-  await assertArtifactInventory(join(dir, "teams"), season?.teams.map((team) => `${team.tricode}.json`) ?? []);
-  return { revision: rev, index, games, season };
+  const teams: TeamShotProfile[] = [];
+  for (const t of baselines?.teams ?? []) {
+    const profile = TeamShotProfileSchema.parse(await readArtifact(`teams/${t.tricode}.json`));
+    if (profile.revision !== rev || profile.tricode !== t.tricode || profile.teamId !== t.teamId) {
+      throw new Error(`teams/${t.tricode}.json has revision ${profile.revision} tricode ${profile.tricode} teamId ${profile.teamId}`);
+    }
+    teams.push(profile);
+  }
+  return { revision: rev, index, games, season: baselines ? { baselines, teams } : null };
+}
+
+async function readRevisionDir(dir: string, rev: string): Promise<RevisionData | null> {
+  const candidate = await inspectRevisionDir(dir, rev);
+  return candidate ? materializeRevision(rev, candidate) : null;
 }
 
 const dirSource = (root: string): RevisionSource => ({
   label: root,
-  load: (rev) => readRevisionDir(join(root, "revisions", rev), rev),
+  inspect: (rev) => inspectRevisionDir(join(root, "revisions", rev), rev),
 });
 
-function httpSource(origin: string, fetchImpl: typeof fetch) {
-  const base = (rev: string) => `${trimSlash(origin)}/revisions/${encodeURIComponent(rev)}`;
-  const loadIndex = async (rev: string) => readIndex(await fetchJson(`${base(rev)}/index.json`, fetchImpl), rev);
+function httpSource(origin: string, fetchImpl: typeof fetch): RevisionSource {
   return {
     label: origin,
-    loadIndex,
-    async load(rev: string): Promise<RevisionData> {
-      const index = await loadIndex(rev);
-      const games: GameBundle[] = [];
-      for (const g of index.games) {
-        const b = GameBundleSchema.parse(await fetchJson(`${base(rev)}/games/${g.gameId}.json`, fetchImpl));
-        if (b.gameId !== g.gameId) throw new Error(`game bundle ${g.gameId}.json has gameId ${b.gameId}`);
-        games.push(b);
+    async inspect(rev: string) {
+      const base = `${trimSlash(origin)}/revisions/${encodeURIComponent(rev)}`;
+      const candidate = await inspectRevision(rev, (path) => fetchJson(`${base}/${path}`, fetchImpl),
+        () => fetchOptionalJson(`${base}/baselines.json`, fetchImpl));
+      // Static origins lack a directory listing. If baselines are absent, check the team
+      // tricodes provided by the index before treating the origin as a legacy revision.
+      if (candidate.index && !candidate.evidence.modern && candidate.problems.length === 0) {
+        const teams = new Set(candidate.index.games.flatMap(({ home, away }) => [home.tricode, away.tricode]));
+        for (const team of teams) {
+          const path = `teams/${encodeURIComponent(team)}.json`;
+          try {
+            if (await fetchOptionalJson(`${base}/${path}`, fetchImpl) !== undefined) {
+              candidate.evidence.teams.add(team);
+              candidate.evidence.modern = true;
+            }
+          } catch (err) {
+            candidate.problems.push(`${path}: ${String(err)}`);
+          }
+        }
       }
-      const season = await loadSeason(rev, await fetchOptionalJson(`${base(rev)}/baselines.json`, fetchImpl), (tri) =>
-        fetchJson(`${base(rev)}/teams/${encodeURIComponent(tri)}.json`, fetchImpl),
-      );
-      return { revision: rev, index, games, season };
+      return candidate;
     },
   };
 }
 
-async function loadRevision(
-  rev: string,
-  sources: readonly RevisionSource[],
-  log: (m: string) => void,
-  deployedIndex: GameIndex | null,
-): Promise<RevisionData | null> {
-  for (const s of sources) {
+function preservationProblem(
+  evidence: RevisionEvidence,
+  index: GameIndex | null,
+  baselines: SeasonBaselines | null,
+  checkDeclaredCount = true,
+): string | null {
+  const games = new Set(index?.games.map((game) => game.gameId));
+  const teams = new Set(baselines?.teams.map((team) => team.tricode));
+  const missingGames = [...evidence.gameIds].filter((game) => !games.has(game));
+  if (missingGames.length) return `would discard known games ${missingGames.join(", ")}`;
+  const missingTeams = [...evidence.teams].filter((team) => !teams.has(team));
+  if (missingTeams.length) return `would discard known team profiles ${missingTeams.join(", ")}`;
+  if (evidence.modern && !baselines) return "would discard known season artifacts";
+  if (checkDeclaredCount && games.size < evidence.declaredGames) {
+    return `would retain ${games.size} of at least ${evidence.declaredGames} declared games`;
+  }
+  return null;
+}
+
+async function reviewRevision(rev: string, sources: readonly RevisionSource[]) {
+  const evidence: RevisionEvidence = { gameIds: new Set(), teams: new Set(), modern: false, declaredGames: 0 };
+  const candidates = new Map<RevisionSource, RevisionCandidate>();
+  const problems: string[] = [];
+  // Inspect metadata and local inventory for every copy before picking a source for full bundles.
+  for (const source of sources) {
     try {
-      const data = await s.load(rev);
-      if (data) {
-        if (deployedIndex?.revision === rev && stableStringify(deployedIndex) !== stableStringify(data.index)) {
-          throw new Error(`index.json differs from the deployed index for ${rev}`);
-        }
-        return data;
-      }
+      const candidate = await source.inspect(rev);
+      if (!candidate) continue;
+      candidates.set(source, candidate);
+      for (const game of candidate.evidence.gameIds) evidence.gameIds.add(game);
+      for (const team of candidate.evidence.teams) evidence.teams.add(team);
+      evidence.modern ||= candidate.evidence.modern;
+      evidence.declaredGames = Math.max(evidence.declaredGames, candidate.evidence.declaredGames);
     } catch (err) {
-      log(`revision ${rev} not restorable from ${s.label}: ${String(err)}`);
+      problems.push(`${source.label}: ${String(err)}`);
     }
   }
+  return { rev, evidence, candidates, problems };
+}
+
+type RevisionReview = Awaited<ReturnType<typeof reviewRevision>>;
+
+function candidateProblems(review: RevisionReview, candidate: RevisionCandidate): string[] {
+  const preservation = preservationProblem(review.evidence, candidate.index, candidate.baselines);
+  return preservation ? [...candidate.problems, preservation] : candidate.problems;
+}
+
+async function loadRevision(review: RevisionReview, log: (m: string) => void): Promise<RevisionData | null> {
+  for (const [source, candidate] of review.candidates) {
+    const problems = candidateProblems(review, candidate);
+    if (problems.length > 0) {
+      review.problems.push(`${source.label}: ${problems.join(". ")}`);
+      continue;
+    }
+    try {
+      return await materializeRevision(review.rev, candidate);
+    } catch (err) {
+      review.problems.push(`${source.label}: ${String(err)}`);
+    }
+  }
+  for (const problem of review.problems) log(`revision ${review.rev} not restorable from ${problem}`);
   return null;
 }
 
@@ -484,11 +601,20 @@ function sameRevision(saved: RevisionData, expected: RevisionData): boolean {
 
 const revisionFileCount = (data: RevisionData) => 1 + data.games.length + (data.season ? 1 + data.season.teams.length : 0);
 
-async function prepareRevision(data: RevisionData, staging: string, revisions: string, log: (m: string) => void): Promise<string | null> {
+async function prepareRevision(
+  data: RevisionData,
+  staging: string,
+  revisions: string,
+  log: (m: string) => void,
+  recomputed: boolean,
+): Promise<string | null> {
   const target = join(revisions, data.revision);
   let existing: RevisionData | null = null;
+  const candidate = await inspectRevisionDir(target, data.revision);
+  const preservation = candidate && preservationProblem(candidate.evidence, data.index, data.season?.baselines ?? null, !recomputed);
+  if (preservation) throw new BakeAbortError([`revision ${data.revision} ${preservation}`]);
   try {
-    existing = await readRevisionDir(target, data.revision);
+    existing = candidate ? await materializeRevision(data.revision, candidate) : null;
   } catch (err) {
     log(`repairing revision ${data.revision}: ${String(err)}`);
   }
@@ -519,6 +645,7 @@ function resolveOutputPath(path: string): string {
 }
 
 export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
+  assertPreviousOptions(options);
   const log = options.log ?? ((m: string) => console.error(`[bake] ${m}`));
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? (() => new Date());
@@ -582,35 +709,21 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
 
   // Previous published revision: loaded BEFORE any AI spend (regression gate + cache seeding).
   const revisionSources: RevisionSource[] = [dirSource(outDir)];
-  if (options.prevDir) revisionSources.push(dirSource(resolve(REPO_ROOT, options.prevDir)));
-  let prevOrigin = options.prevOrigin;
-  if (!prevOrigin && options.prevManifest && isUrl(options.prevManifest)) {
-    prevOrigin = options.prevManifest.replace(/\/manifest\.json(\?.*)?$/, "");
-  }
+  const prevManifestUrl = options.prevManifest && isUrl(options.prevManifest) ? options.prevManifest : null;
+  const prevOrigin = options.prevOrigin ?? (prevManifestUrl ? new URL(".", prevManifestUrl).href : null);
   const origin = prevOrigin ? httpSource(prevOrigin, fetchImpl) : null;
   if (origin) revisionSources.push(origin);
+  else if (options.prevDir) revisionSources.push(dirSource(resolve(REPO_ROOT, options.prevDir)));
+  else if (options.prevManifest) revisionSources.push(dirSource(dirname(resolve(REPO_ROOT, options.prevManifest))));
 
-  // The origin is the authority on what is deployed. A locally matching revision ID alone
-  // cannot prove the cached index still lists every deployed game.
-  let deployedIndex: GameIndex | null = null;
-  if (suppliedManifest && origin) {
-    try {
-      deployedIndex = await origin.loadIndex(suppliedManifest.revision);
-    } catch (err) {
-      throw new BakeAbortError([`previous revision ${suppliedManifest.revision} could not be restored from its deployed index: ${String(err)}`]);
-    }
+  const reviews = new Map<string, RevisionReview>();
+  const activeRevisions = new Set([localManifest?.revision, suppliedManifest?.revision].filter((rev): rev is string => rev !== undefined));
+  for (const rev of activeRevisions) reviews.set(rev, await reviewRevision(rev, revisionSources));
+  if (suppliedManifest && origin && !reviews.get(suppliedManifest.revision)?.candidates.get(origin)?.index) {
+    throw new BakeAbortError([`previous revision ${suppliedManifest.revision} could not be restored from its deployed index`]);
   }
-
-  // Not fatal yet: a no-op run only needs prevManifest.previousRevision to be restorable.
-  const restoreRevision = (rev: string) => loadRevision(rev, revisionSources, log, deployedIndex);
-  const priorLive = prevManifest ? await restoreRevision(prevManifest.revision) : null;
-  if (suppliedManifest && !origin && suppliedManifest.revision !== prevManifest?.revision) {
-    const supplied = await restoreRevision(suppliedManifest.revision);
-    if (!supplied) throw new BakeAbortError([`supplied previous revision ${suppliedManifest.revision} could not be restored`]);
-    deployedIndex = supplied.index;
-  }
-  // Gate 3 protects the selected history and the deployed games independently.
-  const previouslyPublished = new Set([...(priorLive?.index.games ?? []), ...(deployedIndex?.games ?? [])].map((game) => game.gameId));
+  // Gate 3 protects local and supplied game IDs, even when an inspected copy cannot be restored.
+  const previouslyPublished = new Set([...reviews.values()].flatMap((review) => [...review.evidence.gameIds]));
   const okNow = new Set(result.games.map((g) => g.gameId));
   const status = new Map(result.statuses.map((s) => [s.gameId, s]));
   for (const gameId of previouslyPublished) {
@@ -619,6 +732,8 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     reasons.push(`regression: published game ${gameId} is now ${st ? `${st.status}${st.code ? ` (${st.code})` : ""}` : "missing"}`);
   }
   if (reasons.length > 0) throw new BakeAbortError(reasons);
+  const priorReview = prevManifest ? reviews.get(prevManifest.revision) : undefined;
+  const priorLive = priorReview ? await loadRevision(priorReview, log) : null;
 
   // AI diagnosis. --no-ai (or no runners): diagnoses stay [] with zero AI calls.
   let aiCallsUsed = 0;
@@ -661,20 +776,37 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
   const index: GameIndex = GameIndexSchema.parse({ revision, schemaVersion: SCHEMA_VERSION, games: bundles.map(gameIndexEntry) });
   const { baselines, teamProfiles } = buildSeasonShotArtifacts(bundles, { revision, schemaVersion: SCHEMA_VERSION });
   const current: RevisionData = { revision, index, games: bundles, season: { baselines, teams: [...teamProfiles.values()] } };
+  for (const review of reviews.values()) {
+    if (review.rev === revision) {
+      // The computed revision ID is a content check for a fresh rebuild. A stale count
+      // can be repaired, while named games and profiles must still be preserved.
+      const preservation = preservationProblem(review.evidence, index, baselines, false);
+      if (preservation) reasons.push(`revision ${revision} ${preservation}`);
+    } else if (review !== priorReview && ![...review.candidates.values()].some((candidate) => candidateProblems(review, candidate).length === 0)) {
+      reasons.push(`previous revision ${review.rev} has no consistent inventory across available copies`);
+    }
+  }
 
   // Previous revision to keep alongside current (carry-forward on a no-op run).
   let previousRevision: string | null = null;
   let previous: RevisionData | null = null;
   if (prevManifest) {
+    let review = priorReview;
     let loaded = priorLive;
     if (prevManifest.revision !== revision) {
       previousRevision = prevManifest.revision;
     } else {
       previousRevision = prevManifest.previousRevision;
-      loaded = previousRevision === null ? null : await restoreRevision(previousRevision);
+      if (previousRevision && previousRevision !== revision) {
+        review = reviews.get(previousRevision) ?? await reviewRevision(previousRevision, revisionSources);
+        loaded = await loadRevision(review, log);
+      }
     }
     if (previousRevision !== null) {
-      if (!loaded) reasons.push(`previous revision ${previousRevision} could not be restored`);
+      if (!loaded) {
+        const details = review?.problems.join(". ") || "no complete copy covers the known artifacts";
+        reasons.push(`previous revision ${previousRevision} could not be restored: ${details}`);
+      }
       else previous = loaded;
     }
   }
@@ -730,7 +862,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
     staging = await mkdtemp(join(outDir, `.staging-${process.pid}-`));
     const changes = new Map<string, string>();
     for (const data of previous ? [current, previous] : [current]) {
-      const prepared = await prepareRevision(data, staging, revisionsDir, log);
+      const prepared = await prepareRevision(data, staging, revisionsDir, log, data === current);
       if (prepared) changes.set(data.revision, prepared);
     }
     const tmpManifest = join(staging, "manifest.json");
@@ -845,7 +977,7 @@ export function parseBakeArgs(argv: readonly string[]): BakeCliOptions {
     }
   }
   const opt = <K extends string, V>(k: K, v: V | undefined) => (v === undefined ? {} : ({ [k]: v } as Record<K, V>));
-  return {
+  const options: BakeCliOptions = {
     mode: bools.has("live") ? "live" : "fixtures",
     noAi: bools.has("no-ai"),
     ...opt("season", season),
@@ -859,6 +991,8 @@ export function parseBakeArgs(argv: readonly string[]): BakeCliOptions {
     ...opt("aiCachePath", values.get("ai-cache")),
     ...opt("liveCacheDir", values.get("live-cache-dir")),
   };
+  assertPreviousOptions(options);
+  return options;
 }
 
 async function main(argv: readonly string[]): Promise<number> {

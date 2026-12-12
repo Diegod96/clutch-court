@@ -164,13 +164,20 @@ describe("parseBakeArgs", () => {
       allowRegressions: ["0022600110", "0022600181"],
       prevOrigin: "http://127.0.0.1:9",
     });
-    expect(parseBakeArgs(["--fixtures", "--fixture-dirs=a,b", "--prev-dir=prev", "--prev-manifest", "m.json"])).toEqual({
+    expect(parseBakeArgs(["--fixtures", "--fixture-dirs=a,b", "--prev-manifest", "m.json"])).toEqual({
       mode: "fixtures",
       noAi: false,
       fixtureDirs: ["a", "b"],
-      prevDir: "prev",
       prevManifest: "m.json",
     });
+  });
+
+  it.each([
+    ["--prev-manifest=local.json", "--prev-origin=https://example.test"],
+    ["--prev-dir=backup", "--prev-origin=https://example.test"],
+    ["--prev-manifest=local.json", "--prev-dir=backup"],
+  ])("rejects ambiguous prior sources %s and %s", (...flags) => {
+    expect(() => parseBakeArgs(["--live", ...flags])).toThrow("choose one of --prev-origin, --prev-dir, or --prev-manifest");
   });
 
   it("parses --ai-cache and --live-cache-dir", () => {
@@ -305,6 +312,34 @@ describe("runBake --fixtures", { timeout: BAKE_TIMEOUT }, () => {
     expect((await stat(dir)).ino).toBe(before.ino);
   });
 
+  it.each([
+    ["baseline gameCount mismatch", /gameCount=99, expected 2 indexed games/],
+    ["unindexed game file", /games inventory/],
+    ["team profiles without baselines", /teams inventory/],
+    ["unlisted team profile", /teams inventory/],
+  ])("verify-dist rejects %s in a retained revision", async (corruption, message) => {
+    const out = await makeTempDir();
+    const prior = await bake(out, [FLAGSHIP, CONTROL]);
+    await bake(out, [FLAGSHIP, CONTROL, BOUNDARY]);
+    const dir = join(out, "revisions", prior.revision);
+    const baselinePath = join(dir, "baselines.json");
+    if (corruption === "baseline gameCount mismatch") {
+      const baselines = SeasonBaselinesSchema.parse(await readJson(baselinePath));
+      await writeFile(baselinePath, JSON.stringify({ ...baselines, gameCount: 99 }));
+    } else if (corruption === "unindexed game file") {
+      const indexPath = join(dir, "index.json");
+      const index = GameIndexSchema.parse(await readJson(indexPath));
+      await writeFile(indexPath, JSON.stringify({ ...index, games: index.games.slice(0, 1) }));
+    } else if (corruption === "team profiles without baselines") {
+      await rm(baselinePath);
+    } else {
+      await cp(join(dir, "teams", "HOU.json"), join(dir, "teams", "ORP.json"));
+    }
+    const result = verifyDist(out);
+    expect(result.code).toBe(1);
+    expect(result.output).toMatch(message);
+  });
+
   it.each(["active", "rollback"])("keeps the manifest and files intact if the %s revision's directory is mis-cased", async (role) => {
     const out = await makeTempDir();
     const first = await bake(out, [FLAGSHIP]);
@@ -416,6 +451,12 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     server = undefined;
   });
 
+  async function withoutIndexedGame(dir: string, rev: string, gameId: string): Promise<void> {
+    const path = join(dir, "revisions", rev, "index.json");
+    const index = GameIndexSchema.parse(await readJson(path));
+    await writeFile(path, JSON.stringify({ ...index, games: index.games.filter((game) => game.gameId !== gameId) }));
+  }
+
   it("restores the previous revision from a JSON origin into a fresh output dir", async () => {
     const published = await makeTempDir();
     const a = await bake(published, [FLAGSHIP, CONTROL]);
@@ -486,6 +527,156 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
 
     const allowed = await bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin, allowRegressions: ["0022600181"] });
     expect(allowed.index.games.map((game) => game.gameId)).toEqual(["0022600110", "0022600335"]);
+  });
+
+  it.each(["origin", "manifest URL"])("preserves intact local history when the same revision's %s index is truncated", async (source) => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const dir = join(out, "revisions", ab.revision);
+    const complete = await snapshot(dir);
+    await withoutIndexedGame(published, ab.revision, "0022600181");
+    const origin = await serve(published, () => false);
+    const supplied = source === "origin" ? { prevOrigin: origin } : { prevManifest: `${origin}/manifest.json?fresh=1` };
+    const before = await snapshot(out);
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], { ...supplied, noAi: false, diagnoseGame }))
+      .rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual(before);
+
+    const rollback = await bake(out, [FLAGSHIP], { ...supplied, allowRegressions: ["0022600181"] });
+    expect(rollback.previousRevision).toBe(ab.revision);
+    expect(await snapshot(dir)).toEqual(complete);
+    const unchanged = await bake(out, [FLAGSHIP], { ...supplied, allowRegressions: ["0022600181"] });
+    expect(unchanged.noOp).toBe(true);
+    expect(unchanged.previousRevision).toBe(ab.revision);
+    expect(await snapshot(dir)).toEqual(complete);
+    expect(requests.some((path) => path.includes("/games/"))).toBe(false);
+    expect(verifyDist(out).code).toBe(0);
+
+    await withoutIndexedGame(out, ab.revision, "0022600181");
+    const incomplete = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP], { ...supplied, allowRegressions: ["0022600181"] }))
+      .rejects.toThrow(/could not be restored.*0022600181/);
+    expect(await snapshot(out)).toEqual(incomplete);
+    expect(existsSync(join(dir, "games", "0022600181.json"))).toBe(true);
+  });
+
+  it("rejects a truncated origin without a complete local copy despite a slate allowance", async () => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    await withoutIndexedGame(published, ab.revision, "0022600181");
+    const prevOrigin = await serve(published, () => false);
+    const out = await makeTempDir();
+
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin, allowRegressions: ["0022600181"] }))
+      .rejects.toThrow(/could not be restored.*gameCount 2 != indexed game count 1/);
+    expect(requests.some((path) => path.includes("/games/"))).toBe(false);
+    expect(await snapshot(out)).toEqual({});
+  });
+
+  it("does not treat a lower self-consistent cache count as proof that a declared game vanished", async () => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    await withoutIndexedGame(published, ab.revision, "0022600181");
+    await withoutIndexedGame(out, ab.revision, "0022600181");
+    const dir = join(out, "revisions", ab.revision);
+    await rm(join(dir, "games", "0022600181.json"));
+    const baselinesPath = join(dir, "baselines.json");
+    const baselines = SeasonBaselinesSchema.parse(await readJson(baselinesPath));
+    await writeFile(baselinesPath, JSON.stringify({ ...baselines, gameCount: 1 }));
+    const prevOrigin = await serve(published, () => false);
+    const before = await snapshot(out);
+
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin })).rejects.toThrow("would retain 1 of at least 2 declared games");
+    expect(await snapshot(out)).toEqual(before);
+  });
+
+  it.each(["prevDir", "prevManifest"] as const)("protects complete and incomplete copies independently through %s", async (source) => {
+    const backup = await makeTempDir();
+    const ab = await bake(backup, [FLAGSHIP, CONTROL]);
+    const backupDir = join(backup, "revisions", ab.revision);
+    const backupIndex = await readFile(join(backupDir, "index.json"));
+    const options = { [source]: source === "prevDir" ? backup : join(backup, "manifest.json") };
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const localDir = join(out, "revisions", ab.revision);
+    const complete = await snapshot(localDir);
+    await withoutIndexedGame(backup, ab.revision, "0022600181");
+
+    const before = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], options)).rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(await snapshot(out)).toEqual(before);
+
+    await writeFile(join(backupDir, "index.json"), backupIndex);
+    await withoutIndexedGame(out, ab.revision, "0022600181");
+    await rm(join(localDir, "games", "0022600181.json"));
+    const truncated = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], options)).rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(await snapshot(out)).toEqual(truncated);
+
+    const repaired = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], options);
+    expect(repaired.previousRevision).toBe(ab.revision);
+    expect(await snapshot(localDir)).toEqual(complete);
+  });
+
+  it("rejects conflicting prior options in programmatic bakes before fetching", async () => {
+    const out = await makeTempDir();
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(bake(out, [FLAGSHIP], { prevOrigin: "https://example.test", prevManifest: "local.json", fetchImpl }))
+      .rejects.toThrow("choose one of --prev-origin, --prev-dir, or --prev-manifest");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual({});
+  });
+
+  it.each(["missing", "truncated"])("preserves surviving team profiles when local baselines are missing and origin baselines are %s", async (corruption) => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const prior = join(out, "revisions", ab.revision);
+    const complete = await snapshot(prior);
+    const originBaselines = join(published, "revisions", ab.revision, "baselines.json");
+    const baselines = await readFile(originBaselines);
+    await rm(join(prior, "baselines.json"));
+    if (corruption === "missing") {
+      await rm(originBaselines);
+    } else {
+      const parsed = SeasonBaselinesSchema.parse(JSON.parse(baselines.toString("utf8")));
+      await writeFile(originBaselines, JSON.stringify({
+        ...parsed,
+        teams: parsed.teams.filter((team) => team.tricode !== "HOU"),
+        players: parsed.players.filter((player) => !player.teamTricodes.includes("HOU")),
+      }));
+    }
+    const prevOrigin = await serve(published, () => false);
+    const before = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin })).rejects.toThrow(/could not be restored.*discard known team profiles/);
+    expect(await snapshot(out)).toEqual(before);
+
+    await writeFile(originBaselines, baselines);
+    const repaired = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin });
+    expect(repaired.previousRevision).toBe(ab.revision);
+    expect(await snapshot(prior)).toEqual(complete);
+    expect(verifyDist(out).code).toBe(0);
+  });
+
+  it("does not restore an origin-only revision as legacy when indexed teams still have profiles", async () => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    await rm(join(published, "revisions", ab.revision, "baselines.json"));
+    const prevOrigin = await serve(published, () => false);
+    const out = await makeTempDir();
+
+    await expect(bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin })).rejects.toThrow(/could not be restored.*discard known team profiles/);
+    expect(requests).toContain(`/revisions/${ab.revision}/teams/HOU.json`);
+    expect(requests.some((path) => path.includes("/games/"))).toBe(false);
+    expect(await snapshot(out)).toEqual({});
   });
 
   it("prefers the deployed rollback pointer when the active revisions agree", async () => {
