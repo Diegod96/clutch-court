@@ -529,6 +529,27 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     expect(allowed.index.games.map((game) => game.gameId)).toEqual(["0022600110", "0022600335"]);
   });
 
+  it("rejects a retained score that disagrees with its bundle and restores a consistent copy when available", async () => {
+    const out = await makeTempDir();
+    const published = await makeTempDir();
+    const first = await bake(out, [FLAGSHIP]);
+    await cp(out, published, { recursive: true });
+    const indexPath = join(out, "revisions", first.revision, "index.json");
+    const index = GameIndexSchema.parse(await readJson(indexPath));
+    index.games[0]!.finalScoreHome += 5;
+    await writeFile(indexPath, JSON.stringify(index));
+    const before = await snapshot(out);
+
+    await expect(bake(out, [FLAGSHIP, CONTROL])).rejects.toThrow(/index entry.*0022600110.*bundle/);
+    expect(await snapshot(out)).toEqual(before);
+
+    const prevOrigin = await serve(published, () => false);
+    const next = await bake(out, [FLAGSHIP, CONTROL], { prevOrigin });
+    expect(next.previousRevision).toBe(first.revision);
+    expect(await readJson(indexPath)).toEqual(first.index);
+    expect(verifyDist(out).code).toBe(0);
+  });
+
   it.each(["origin", "manifest URL"])("preserves intact local history when the same revision's %s index is truncated", async (source) => {
     const published = await makeTempDir();
     const ab = await bake(published, [FLAGSHIP, CONTROL]);
