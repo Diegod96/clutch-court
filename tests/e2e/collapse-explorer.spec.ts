@@ -127,3 +127,20 @@ test.describe("390px touch layout", () => {
     await expectGames(page, ALL_GAMES);
   });
 });
+
+test("newest-first sorting survives reload and the Film Room return link after an edit", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("Sort games").selectOption("recent");
+  await expectGames(page, [LAC_MIN, ATL_LAL, HOU_MIN, DEN_NOP]);
+  await page.getByLabel("Start date").fill("2026-10-24");
+  await page.reload();
+  await expectGames(page, [LAC_MIN, ATL_LAL, HOU_MIN, DEN_NOP]);
+  await expect(page.getByTestId(`game-row-${ATL_LAL}`)).toContainText("ATL never led");
+  await page.getByTestId(`game-row-${DEN_NOP}`).click();
+  await page.getByTestId("preset-clutch").click();
+  await expect(page.getByTestId("preset-clutch")).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("link", { name: "← Explorer" }).click();
+  await expect(page.getByLabel("Sort games")).toHaveValue("recent");
+  await expect(page.getByLabel("Start date")).toHaveValue("2026-10-24");
+  await expectGames(page, [LAC_MIN, ATL_LAL, HOU_MIN, DEN_NOP]);
+});

@@ -259,7 +259,7 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
 
   const update = useCallback(
     (patch: Partial<ShotExplorerSearch>) => {
-      void navigate({ search: (prev) => ({ ...prev, ...patch }), replace: true });
+      void navigate({ search: (prev) => ({ ...prev, ...patch }), replace: true, resetScroll: false });
     },
     [navigate],
   );
@@ -278,18 +278,13 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
 
   return (
     <div className="flex flex-col gap-4" data-testid="shot-explorer">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Season Shot Explorer</h1>
-          <p className="text-sm text-zinc-400">
-            Hexbin shot profiles vs league expectation, shrunk toward the league with Empirical Bayes (k ={" "}
-            {EB_PRIOR_STRENGTH}).
-          </p>
-        </div>
-        <div className="rounded-md border border-zinc-800 bg-zinc-900/60 px-2.5 py-1 font-mono text-[11px] text-zinc-400">
-          {`rev ${baselines.revision} · ${baselines.baselineVersion}`}
-        </div>
-      </div>
+      <header>
+        <h1 className="page-title">Season Shot Explorer</h1>
+        <p className="mt-2 text-sm text-zinc-300 sm:text-base">
+          Bigger hexes mean more attempts. <span className="text-amber-300">Orange</span> is above league expectation,
+          {" "}<span className="text-sky-300">blue</span> is below.
+        </p>
+      </header>
 
       <Controls
         baselines={baselines}
@@ -323,7 +318,7 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
       {selection.kind !== "unknown_team" && selection.kind !== "unknown_player" && (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-zinc-100" data-testid="view-title">
+            <h2 className="font-display text-2xl font-bold text-zinc-100" data-testid="view-title">
               {viewTitle}
             </h2>
             <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300">
@@ -354,6 +349,24 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
               <KpiBar view={view} visibleHexes={visibleBins.length} />
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
                 <section className="card p-3">
+                  {visibleBins.length === 0 && (
+                    <div role="status" className="mb-3 rounded-lg bg-zinc-800 p-3 text-sm">
+                      {view.bins.length === 0 ? (
+                        <p>No mapped half-court shots for this selection. Try a different split or player.</p>
+                      ) : (
+                        <>
+                          <p>No hex has {minFga} or more attempts. The totals still include all shots.</p>
+                          <button
+                            type="button"
+                            className="min-h-11 font-semibold text-amber-300 hover:underline"
+                            onClick={() => update({ minFga: undefined })}
+                          >
+                            Show all hexes
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
                   <HexbinCourtSvg
                     bins={view.bins}
                     metric={metric}
@@ -368,7 +381,13 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
                   />
                 </section>
                 <div className="flex flex-col gap-4">
-                  <HexInspector bin={inspected} pinned={inspected !== null && inspectedKey === selectedKey} />
+                  {visibleBins.length > 0 && (
+                    <HexInspector
+                      bin={inspected}
+                      pinned={inspected !== null && inspectedKey === selectedKey}
+                      onClear={() => { setSelectedKey(null); setHoveredKey(null); }}
+                    />
+                  )}
                   <ZoneBreakdown view={view} baselines={baselines} />
                   {tricodes && <TeamGameLinks games={games} tricodes={tricodes} />}
                 </div>
@@ -377,6 +396,14 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
           )}
         </>
       )}
+      <details className="text-sm text-zinc-400">
+        <summary className="w-fit py-2 font-medium text-zinc-300">How to read these numbers</summary>
+        <p>PPS is points per shot. Effective field goal percentage (eFG%) gives extra weight to made threes.
+          The Δ compares each location to the league for the same shot mix.</p>
+        <p className="mt-2">Small samples are pulled toward the league average using empirical Bayes (k = {EB_PRIOR_STRENGTH}).
+          The minimum attempts filter hides hexes on the map only.</p>
+        <p className="mt-2 font-mono text-xs">rev {baselines.revision} · {baselines.baselineVersion}</p>
+      </details>
     </div>
   );
 }
@@ -403,11 +430,6 @@ function InlineAlert({ testId, onReset, children }: { testId: string; onReset: (
 
 // ---------- Controls ----------
 
-const segment = (active: boolean) =>
-  `rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
-    active ? "bg-amber-400/15 text-amber-200 ring-1 ring-amber-400/60" : "text-zinc-300 hover:bg-zinc-800"
-  }`;
-
 function Segmented<T extends string | number>({
   label,
   options,
@@ -422,9 +444,9 @@ function Segmented<T extends string | number>({
   testIdPrefix: string;
 }) {
   return (
-    <div className="flex flex-col gap-1">
-      <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">{label}</span>
-      <div role="group" aria-label={label} className="flex gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
+    <div className="flex grow flex-col gap-1">
+      <span className="stat-label">{label}</span>
+      <div role="group" aria-label={label} className="segmented">
         {options.map((o) => (
           <button
             key={o.id}
@@ -432,7 +454,7 @@ function Segmented<T extends string | number>({
             data-testid={`${testIdPrefix}${o.id}`}
             aria-pressed={value === o.id}
             onClick={() => onChange(o.id)}
-            className={segment(value === o.id)}
+            className="segment max-sm:px-1"
           >
             {o.label}
           </button>
@@ -472,6 +494,9 @@ function Controls({
       .sort((a, b) => b.splits[split].fga - a.splits[split].fga || a.playerName.localeCompare(b.playerName));
   }, [baselines.players, teamFilter, query, split]);
 
+  // A season can have hundreds of players. Keep the results to one tab stop.
+  const tabPlayer = players.find((player) => player.personId === selectedPlayer) ?? players[0];
+
   const onTeamChange = (value: string) => {
     if (scope === "team") return update({ team: value });
     const tricode = value === "" ? undefined : value;
@@ -482,7 +507,7 @@ function Controls({
 
   return (
     <section className="card flex flex-col gap-3 p-3" aria-label="Shot explorer controls">
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+      <div className="flex flex-wrap items-end gap-2 sm:gap-4">
         <Segmented
           label="Scope"
           options={SCOPES}
@@ -491,15 +516,15 @@ function Controls({
           testIdPrefix="scope-"
         />
         {scope !== "league" && (
-          <label className="flex flex-col gap-1">
-            <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">
+          <label className="flex grow flex-col gap-1">
+            <span className="stat-label">
               {scope === "team" ? "Team" : "Team filter"}
             </span>
             <select
               data-testid="team-select"
               value={selectedTeam ?? ""}
               onChange={(e) => onTeamChange(e.target.value)}
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="min-h-[46px] rounded-md border border-zinc-700 bg-zinc-950 px-2 text-base sm:min-h-[42px] sm:text-sm text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
             >
               {scope === "player" && <option value="">All teams</option>}
               {scope === "team" && selectedTeam === undefined && <option value="">Choose a team</option>}
@@ -543,11 +568,12 @@ function Controls({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search players or teams…"
             aria-label="Search players"
-            className="w-full max-w-sm rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="min-h-11 w-full max-w-sm rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-base sm:text-sm text-zinc-100 placeholder:text-zinc-500 focus-visible:outline-2 focus-visible:outline-sky-400"
           />
           <div
             role="listbox"
             aria-label="Players"
+            aria-description="Use up and down arrows to browse. Press Enter to select."
             className="scrollbar-thin grid max-h-48 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3"
           >
             {players.length === 0 ? (
@@ -561,9 +587,17 @@ function Controls({
                     type="button"
                     role="option"
                     aria-selected={active}
+                    tabIndex={p === tabPlayer ? 0 : -1}
+                    onKeyDown={(event) => {
+                      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                      event.preventDefault();
+                      const button = event.currentTarget;
+                      const next = event.key === "ArrowDown" ? button.nextElementSibling : button.previousElementSibling;
+                      if (next instanceof HTMLButtonElement) next.focus();
+                    }}
                     data-testid={`player-option-${p.personId}`}
                     onClick={() => update({ player: p.personId })}
-                    className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1 text-left text-xs focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                    className={`flex min-h-11 items-center justify-between gap-2 rounded-md border px-2 py-1 text-left text-sm focus-visible:outline-2 focus-visible:outline-sky-400 ${
                       active
                         ? "border-amber-400/60 bg-amber-400/10 text-amber-100"
                         : "border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-zinc-600"
@@ -609,17 +643,17 @@ function KpiBar({ view, visibleHexes }: { view: SeasonShotSplitData; visibleHexe
     { id: "pps", label: "PPS", value: fixed(fga > 0 ? view.totalPts / fga : null, 2) },
     {
       id: "delta-pps",
-      label: "vs League ΔPPS",
+      label: "ΔPPS",
       value: signed(mixAdjustedDeltaPps(view.bins), 3),
       hint: "Half-court points vs league expectation for the same shot mix, per FGA",
     },
-    { id: "visible-hexes", label: "Visible Hexes", value: String(visibleHexes) },
+    { id: "visible-hexes", label: "Hexes", value: String(visibleHexes) },
   ];
   return (
-    <div data-testid="shot-summary-kpis" className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+    <div data-testid="shot-summary-kpis" className="card grid grid-cols-3 gap-px overflow-hidden bg-zinc-800 lg:grid-cols-6">
       {items.map((k) => (
-        <div key={k.id} className="card px-3 py-2" title={k.hint}>
-          <div className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">{k.label}</div>
+        <div key={k.id} className="bg-zinc-900 px-2 py-2 sm:px-4" title={k.hint}>
+          <div className="stat-label max-sm:tracking-normal">{k.label}</div>
           <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-zinc-50" data-testid={`kpi-${k.id}`}>
             {k.value}
           </div>
@@ -640,14 +674,19 @@ function InspectorRow({ id, label, children }: { id: string; label: string; chil
   );
 }
 
-function HexInspector({ bin, pinned }: { bin: HexBinRecord | null; pinned: boolean }) {
+function HexInspector({ bin, pinned, onClear }: { bin: HexBinRecord | null; pinned: boolean; onClear: () => void }) {
   const evaluation = bin ? evaluateHexBin(bin) : null;
   return (
     <section className="card p-3" data-testid="hex-inspector" aria-live="polite">
-      <header className="mb-1.5 flex items-baseline justify-between">
-        <h3 className="text-sm font-semibold text-zinc-100">Hex Inspector</h3>
+      <header className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-2">
+        <h3 className="text-base font-semibold text-zinc-100">Hex Inspector</h3>
+        {pinned && (
+          <button type="button" className="min-h-10 px-1 text-sm font-medium text-amber-300 hover:underline" onClick={onClear}>
+            Clear pin
+          </button>
+        )}
         {bin && (
-          <span className="text-[11px] text-zinc-500" data-testid="inspector-mode">
+          <span className="text-xs text-zinc-400" data-testid="inspector-mode">
             {`${pinned ? "Pinned" : "Hover"} · hex ${bin.q},${bin.r}`}
           </span>
         )}
@@ -677,8 +716,8 @@ function HexInspector({ bin, pinned }: { bin: HexBinRecord | null; pinned: boole
           </InspectorRow>
         </dl>
       ) : (
-        <p className="text-xs text-zinc-500" data-testid="inspector-empty">
-          Hover a hex to preview it; click, Enter, or Space pins it. Escape clears.
+        <p className="text-sm text-zinc-400" data-testid="inspector-empty">
+          Tap a hex to pin its stats. Use arrow keys to browse, Enter to pin and Escape to clear.
         </p>
       )}
     </section>
@@ -690,12 +729,13 @@ function ZoneBreakdown({ view, baselines }: { view: SeasonShotSplitData; baselin
   const th = "px-1.5 py-1 text-right font-medium";
   return (
     <section className="card p-3" data-testid="zone-breakdown">
-      <h3 className="mb-1.5 text-sm font-semibold text-zinc-100">5-Zone Breakdown</h3>
-      <div className="scrollbar-thin overflow-x-auto" data-testid="zone-breakdown-scroll">
+      <h3 className="mb-2 text-base font-semibold text-zinc-100">5-Zone Breakdown</h3>
+      <p className="mb-1 text-xs text-zinc-400 min-[510px]:hidden">Swipe for more stats →</p>
+      <div className="scrollbar-thin overflow-x-auto" tabIndex={0} role="region" aria-label="Shot zone comparison" data-testid="zone-breakdown-scroll">
         <table className="w-full min-w-[460px] text-xs tabular-nums">
-          <thead className="text-[10px] uppercase tracking-wide text-zinc-500">
+          <thead className="stat-label">
             <tr>
-              <th className="px-1.5 py-1 text-left font-medium">Zone</th>
+              <th className="sticky left-0 bg-zinc-900 px-1.5 py-1 text-left font-medium">Zone</th>
               <th className={th}>FGA</th>
               <th className={th}>Share</th>
               <th className={th}>FG%</th>
@@ -712,7 +752,7 @@ function ZoneBreakdown({ view, baselines }: { view: SeasonShotSplitData; baselin
                 deltaPp === null || Math.abs(deltaPp) < 0.05 ? "text-zinc-300" : deltaPp > 0 ? "text-orange-300" : "text-sky-300";
               return (
                 <tr key={zone} data-testid={`zone-row-${zone}`} className="border-t border-zinc-800/70">
-                  <td className="px-1.5 py-1 text-zinc-200">{ZONE_LABELS[zone].name}</td>
+                  <td className="sticky left-0 bg-zinc-900 px-1.5 py-2 text-zinc-200">{ZONE_LABELS[zone].name}</td>
                   <td className="px-1.5 py-1 text-right font-mono text-zinc-100" data-testid={`zone-fga-${zone}`}>
                     {row?.fga ?? 0}
                   </td>
@@ -739,9 +779,9 @@ function TeamGameLinks({ games, tricodes }: { games: readonly GameIndexEntry[]; 
     .sort((a, b) => Number(b.collapseDetected) - Number(a.collapseDetected) || b.gameDate.localeCompare(a.gameDate));
   return (
     <section className="card p-3" data-testid="team-collapse-links">
-      <h3 className="mb-1.5 text-sm font-semibold text-zinc-100">Collapse Film Room Games</h3>
+      <h3 className="mb-2 text-base font-semibold text-zinc-100">Collapse Film Room Games</h3>
       {matching.length === 0 ? (
-        <p className="text-xs text-zinc-500">No baked games for {tricodes.join(" / ")} in this revision.</p>
+        <p className="text-xs text-zinc-500">No published games for {tricodes.join(" / ")} in this revision.</p>
       ) : (
         <ul className="flex flex-col gap-1">
           {matching.map((g) => (
@@ -750,7 +790,7 @@ function TeamGameLinks({ games, tricodes }: { games: readonly GameIndexEntry[]; 
                 to="/game/$gameId"
                 params={{ gameId: g.gameId }}
                 data-testid={`team-game-link-${g.gameId}`}
-                className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs hover:border-zinc-600"
+                className="flex min-h-11 flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm hover:border-zinc-600"
               >
                 <span className="font-mono text-zinc-100">
                   {`${g.away.tricode} ${g.finalScoreAway} @ ${g.home.tricode} ${g.finalScoreHome}`}

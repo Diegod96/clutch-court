@@ -78,6 +78,7 @@ export function PlayList(props: PlayListProps): JSX.Element {
     const list = listRef.current;
     const el = rowRefs.current.get(activePlayActionNumber);
     if (!list || !el) return;
+    if (list.contains(document.activeElement)) el.focus({ preventScroll: true });
     const listRect = list.getBoundingClientRect();
     const elRect = el.getBoundingClientRect();
     if (elRect.top < listRect.top) {
@@ -88,18 +89,18 @@ export function PlayList(props: PlayListProps): JSX.Element {
   }, [activePlayActionNumber]);
 
   return (
-    <section className="flex min-h-0 flex-col rounded-lg border border-zinc-800 bg-zinc-900">
+    <section className="card flex min-h-0 flex-col">
       <header className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2">
-        <h3 className="text-sm font-semibold text-zinc-100">
+        <h2 className="text-base font-semibold text-zinc-100">
           Plays <span className="font-normal text-zinc-400">· {plays.length} in window</span>
-        </h3>
+        </h2>
         <div className="flex items-center gap-1">
           <button
             type="button"
             data-testid="play-prev-btn"
             aria-label="Previous play (k)"
             onClick={() => step(-1)}
-            className="rounded border border-zinc-700 px-2 py-0.5 font-mono text-xs text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="min-h-10 min-w-11 rounded border border-zinc-700 px-2 font-mono text-xs text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
           >
             ↑ k
           </button>
@@ -108,7 +109,7 @@ export function PlayList(props: PlayListProps): JSX.Element {
             data-testid="play-next-btn"
             aria-label="Next play (j)"
             onClick={() => step(1)}
-            className="rounded border border-zinc-700 px-2 py-0.5 font-mono text-xs text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="min-h-10 min-w-11 rounded border border-zinc-700 px-2 font-mono text-xs text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
           >
             ↓ j
           </button>
@@ -135,11 +136,14 @@ export function PlayList(props: PlayListProps): JSX.Element {
               }}
               role="option"
               aria-selected={isActive}
-              tabIndex={0}
+              tabIndex={isActive || (activeIdx === -1 && play === plays[0]) ? 0 : -1}
               data-testid={`play-row-${play.actionNumber}`}
               onClick={() => onSelectPlay(play.actionNumber)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  step(e.key === "ArrowDown" ? 1 : -1);
+                } else if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   onSelectPlay(play.actionNumber);
                 }
@@ -148,7 +152,7 @@ export function PlayList(props: PlayListProps): JSX.Element {
                 isActive ? "border-l-sky-400 bg-sky-500/10" : isCited ? "border-l-amber-400/70 hover:bg-zinc-800/60" : "border-l-transparent hover:bg-zinc-800/60"
               }`}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className={`font-mono tabular-nums ${isActive ? "text-sky-300" : "text-zinc-400"}`}>#{play.actionNumber}</span>
                 <span className="font-mono tabular-nums text-zinc-500">
                   {formatPeriodLabel(play.period)} {formatClock(play.secondsRemaining)}
@@ -161,11 +165,11 @@ export function PlayList(props: PlayListProps): JSX.Element {
                     cited
                   </span>
                 )}
-                <span className="ml-auto font-mono tabular-nums text-zinc-300">
+                <span className="ml-auto font-mono whitespace-nowrap tabular-nums text-zinc-300">
                   {awayTricode} {play.postScoreAway} – {homeTricode} {play.postScoreHome}
                 </span>
               </div>
-              <p className="mt-0.5 text-zinc-200">{play.description}</p>
+              <p className="mt-1 text-[13px] leading-5 text-zinc-200">{play.description}</p>
               {play.secondaryDescription && <p className="text-[11px] text-zinc-400">{play.secondaryDescription}</p>}
             </li>
           );

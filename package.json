@@ -24,6 +24,7 @@
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@duckdb/node-api": "2.0.1-r.1",
+    "@fontsource/barlow-condensed": "5.3.1",
     "@langchain/anthropic": "^1.6.7",
     "@langchain/core": "^1.5.2",
     "@langchain/langgraph": "^1.7.7",

@@ -142,3 +142,31 @@ test.describe("Mobile layout · 390×844", () => {
     await expectNoHorizontalOverflow(page);
   });
 });
+
+test("320px touch layout keeps games in reach and jumps to cited plays without losing the selection", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await mockLiveApi(page);
+  await page.goto("/");
+  const first = page.getByTestId(`game-row-${DEN_NOP}`);
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await expectNoHorizontalOverflow(page);
+  await first.tap();
+  await page.getByRole("button", { name: "Findings ↓" }).tap();
+  await expect(page.locator("#Findings")).toBeFocused();
+  const citation = page.getByTestId("claim-card-rim_share_drop").getByTestId("citation-chip-540");
+  await citation.tap();
+  await expect(citation).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("active-citation")).toContainText("#540 · Q4 10:20");
+  await page.getByRole("button", { name: "Plays ↓" }).tap();
+  await expect(page.getByTestId("play-row-540")).toBeInViewport();
+  await expectNoHorizontalOverflow(page);
+  await page.getByTestId("nav-shot-explorer").tap();
+  await expect(page.getByTestId("hexbin-court")).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await page.goto(`/live?game=${DEN_NOP}`);
+  await expect(page.getByTestId("live-inspector")).toBeVisible();
+  const margin = page.getByTestId("live-margin-scroll");
+  await expect(margin.getByText("OT", { exact: true })).toBeVisible();
+  expect(await margin.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expectNoHorizontalOverflow(page);
+});

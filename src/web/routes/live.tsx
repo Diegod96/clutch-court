@@ -146,7 +146,7 @@ export function LiveTonightPage(): JSX.Element {
   const priors = useLeaguePriors(client, index?.revision ?? null, baselinesRetry);
 
   const update = useCallback(
-    (patch: Partial<LiveSearch>, replace = false) => void navigate({ search: (prev: LiveSearch) => ({ ...prev, ...patch }), replace }),
+    (patch: Partial<LiveSearch>, replace = false) => void navigate({ search: (prev: LiveSearch) => ({ ...prev, ...patch }), replace, resetScroll: false }),
     [navigate],
   );
 
@@ -256,7 +256,7 @@ export function LiveTonightPage(): JSX.Element {
     <div className="flex flex-col gap-4" data-testid="live-tonight">
       <header className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-50 sm:text-2xl">Live Tonight</h1>
+          <h1 className="page-title">Live Tonight</h1>
           <span
             data-testid="live-provisional-badge"
             className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-200"
@@ -265,12 +265,11 @@ export function LiveTonightPage(): JSX.Element {
             Provisional · NBA Live CDN
           </span>
         </div>
-        <p className="text-sm text-zinc-400">
-          Same-night box score, margin, and shot splits computed live from cdn.nba.com. Lineup on/off and official
-          possession rates wait for the nightly SportsDataverse bake.
+        <p className="text-sm text-zinc-300 sm:text-base">
+          Pick a game for live scores and shot charts. Open Film Room for published finals.
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-md border border-zinc-800 p-0.5" role="group" aria-label="Slate">
+          <div className="segmented" role="group" aria-label="Slate">
             {(
               [
                 ["today", "Today's Slate"],
@@ -283,7 +282,7 @@ export function LiveTonightPage(): JSX.Element {
                 data-testid={`slate-${mode}`}
                 aria-pressed={slateMode === mode}
                 onClick={() => update({ slate: mode === "today" ? undefined : mode, game: undefined, team: undefined })}
-                className={toggleClass(slateMode === mode)}
+                className="segment"
               >
                 {label}
               </button>
@@ -293,12 +292,12 @@ export function LiveTonightPage(): JSX.Element {
             type="button"
             data-testid="live-refresh"
             onClick={refresh}
-            className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+            className="min-h-11 rounded-lg border border-zinc-700 px-3 text-sm font-medium text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
           >
             Refresh
           </button>
           <label
-            className="flex items-center gap-1.5 text-xs text-zinc-400"
+            className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-zinc-300 sm:ml-auto"
             title="Live scores refresh every 30 seconds. Pending Film Room availability refreshes every two minutes."
           >
             <input
@@ -306,7 +305,7 @@ export function LiveTonightPage(): JSX.Element {
               data-testid="live-auto-refresh"
               checked={autoRefresh}
               onChange={(e) => setAutoRefresh(e.target.checked)}
-              className="accent-amber-400"
+              className="size-4 accent-amber-400"
             />
             Auto-refresh
           </label>
@@ -323,7 +322,7 @@ export function LiveTonightPage(): JSX.Element {
               role="status"
               className="card border-sky-500/30 px-3 py-2 text-sm text-sky-200"
             >
-              No NBA games scheduled today ({formatIsoDate(slateState.offDayDate || null)}) — showing recent final games
+              No NBA games scheduled today ({formatIsoDate(slateState.offDayDate || null)}), so we’re showing recent final games.
             </div>
           )}
           {games.length === 0 ? (
@@ -356,11 +355,6 @@ export function LiveTonightPage(): JSX.Element {
     </div>
   );
 }
-
-const toggleClass = (active: boolean) =>
-  `whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
-    active ? "bg-amber-400/15 text-amber-200 ring-1 ring-amber-400/50" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-  }`;
 
 function LiveSkeleton() {
   return (
@@ -426,14 +420,14 @@ function Scoreboard({
   onSelect: (gameId: string) => void;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5" data-testid="live-scoreboard">
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(205px,1fr))] sm:gap-3" data-testid="live-scoreboard">
       {games.map((g) => {
         const active = g.gameId === selectedId;
         return (
           <div
             key={g.gameId}
             className={`card flex min-w-0 flex-col transition-colors ${
-              active ? "border-amber-400/70 bg-amber-400/5" : "hover:border-zinc-600"
+              active ? "border-amber-400 bg-amber-400/10 ring-1 ring-amber-400" : "hover:border-zinc-600"
             }`}
           >
             <button
@@ -441,24 +435,24 @@ function Scoreboard({
               data-testid={`live-game-card-${g.gameId}`}
               aria-pressed={active}
               onClick={() => onSelect(g.gameId)}
-              className="flex grow flex-col rounded-xl px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="flex min-w-0 grow flex-col rounded-xl p-2 text-left sm:p-3 focus-visible:outline-2 focus-visible:outline-sky-400"
             >
-              <span className="flex items-center justify-between gap-1">
+              <span className="flex flex-wrap items-center justify-between gap-1">
                 <StatusBadge status={g.gameStatus} />
-                <span className="truncate text-[10px] text-zinc-500">{g.gameStatus === 3 ? g.gameDate : g.gameStatusText}</span>
+                <span className="text-[11px] font-medium text-zinc-300 sm:text-xs">{g.gameStatus === 3 ? g.gameDate : g.gameStatusText}</span>
               </span>
-              <span className="mt-1.5 flex flex-col gap-0.5 font-mono text-sm tabular-nums">
+              <span className="mt-1.5 flex flex-col gap-1 font-display text-xl leading-tight font-bold tabular-nums sm:text-2xl">
                 {[g.awayTeam, g.homeTeam].map((t, i) => (
                   <span key={t.teamId} className="flex items-baseline justify-between gap-2">
-                    <span className="text-zinc-200">
-                      {i === 1 && <span className="mr-0.5 text-zinc-500">@</span>}
+                    <span className="text-zinc-100">
                       {t.teamTricode}
+                      <span className="sr-only">{i === 1 ? " home" : " away"}</span>
                     </span>
                     <span className="text-zinc-50">{g.gameStatus === 1 ? "" : t.score}</span>
                   </span>
                 ))}
               </span>
-              {g.gameStatus === 3 && <span className="mt-1 block truncate text-[10px] text-zinc-500">{g.gameStatusText}</span>}
+              {g.gameStatus === 3 && <span className="mt-1 text-xs text-zinc-400">{g.gameStatusText}</span>}
             </button>
             {g.gameStatus === 3 && (
               <div className="grid min-h-12 border-t border-zinc-800 sm:min-h-0">
@@ -488,9 +482,9 @@ function FinalGameFilmRoom({
         params={{ gameId: game.gameId }}
         aria-label={`Open Film Room for ${away} at ${home}`}
         data-testid={`live-film-room-link-${game.gameId}`}
-        className="block rounded-b-xl px-2.5 py-2 text-xs font-medium text-amber-300 hover:bg-amber-400/10 hover:underline focus-visible:outline-2 focus-visible:outline-sky-400"
+        className="flex min-h-11 items-center justify-between rounded-b-xl px-2.5 py-2 text-xs font-semibold text-amber-300 sm:text-sm hover:bg-amber-400/10 hover:underline focus-visible:outline-2 focus-visible:outline-sky-400"
       >
-        Open Film Room
+        Open Film Room <span aria-hidden="true">→</span>
       </Link>
     );
   }
@@ -529,13 +523,21 @@ function Inspector(props: {
     const tip = formatTipoff(card.gameTimeUTC);
     return (
       <div data-testid="live-tipoff-pending" className="card p-5 text-center">
-        <h2 className="text-base font-semibold text-zinc-100">Tip-off pending</h2>
+        <h2 className="text-lg font-semibold text-zinc-100">
+          {card.gameStatus === 2 ? "Waiting for live play-by-play" : "Tip-off pending"}
+        </h2>
         <p className="mt-1 text-sm text-zinc-400">
           {card.awayTeam.teamTricode} @ {card.homeTeam.teamTricode}
-          {card.gameStatus === 1 && card.gameStatusText ? ` · ${card.gameStatusText}` : ""}
-          {tip ? ` · ${tip}` : ""}
+          {card.gameStatusText ? ` · ${card.gameStatusText}` : ""}
+          {card.gameStatus === 1 && tip ? ` · ${tip}` : ""}
         </p>
-        <p className="mt-1 text-xs text-zinc-500">Play-by-play appears here once the game starts.</p>
+        {card.gameStatus === 2 ? (
+          <button type="button" onClick={props.onRetry} className="mt-2 min-h-11 px-3 text-sm font-medium text-amber-300 hover:underline">
+            Retry play-by-play
+          </button>
+        ) : (
+          <p className="mt-1 text-sm text-zinc-400">Play-by-play appears here once the game starts.</p>
+        )}
       </div>
     );
   }
@@ -595,9 +597,9 @@ function GameInspector({
   return (
     <section data-testid="live-inspector" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-semibold text-zinc-50">
+        <h2 className="font-display text-3xl font-bold text-zinc-50">
           {game.awayTeam.teamTricode} {game.awayTeam.score} @ {game.homeTeam.teamTricode} {game.homeTeam.score}
-          <span className="ml-2 text-sm font-normal text-zinc-400">{game.gameStatusText}</span>
+          <span className="ml-2 font-sans text-sm font-normal text-zinc-400">{game.gameStatusText}</span>
         </h2>
         <span className="font-mono text-[11px] text-zinc-500">{game.gameId}</span>
       </div>
@@ -606,7 +608,7 @@ function GameInspector({
       <MarginChart game={game} />
 
       <div className="flex flex-wrap items-center gap-2" aria-label="Team and split">
-        <div className="flex rounded-md border border-zinc-800 p-0.5" role="group" aria-label="Team">
+        <div className="segmented" role="group" aria-label="Team">
           {(["away", "home"] as const).map((s) => (
             <button
               key={s}
@@ -614,14 +616,14 @@ function GameInspector({
               data-testid={`live-team-${s}`}
               aria-pressed={side === s}
               onClick={() => onTeam(s)}
-              className={toggleClass(side === s)}
+              className="segment"
             >
               {(s === "home" ? game.homeTeam : game.awayTeam).teamTricode}
-              <span className="ml-1 text-[10px] text-zinc-500">{s === "home" ? "Home" : "Away"}</span>
+              <span className="ml-1 text-[11px] font-normal">{s === "home" ? "Home" : "Away"}</span>
             </button>
           ))}
         </div>
-        <div className="flex rounded-md border border-zinc-800 p-0.5" role="group" aria-label="Split">
+        <div className="segmented" role="group" aria-label="Split">
           {(["all", "q4", "clutch"] as const).map((s) => (
             <button
               key={s}
@@ -629,7 +631,7 @@ function GameInspector({
               data-testid={`live-split-${s}`}
               aria-pressed={split === s}
               onClick={() => onSplit(s)}
-              className={toggleClass(split === s)}
+              className="segment"
             >
               {s === "all" ? "All" : s === "q4" ? "Q4" : "Clutch"}
             </button>
@@ -703,14 +705,12 @@ const elapsed = (period: number, clockSeconds: number) =>
 function MarginChart({ game }: { game: ProvisionalLiveGame }) {
   const W = 900;
   const H = 170;
-  const PAD_L = 68;
-  const PAD_R = 8;
   const PAD_Y = 14;
   const points = game.timeline;
   const maxPeriod = Math.max(4, ...points.map((p) => p.period));
   const total = elapsed(maxPeriod, 0);
   const maxAbs = Math.max(5, ...points.map((p) => Math.abs(p.homeMargin)));
-  const x = (t: number) => PAD_L + (t / total) * (W - PAD_L - PAD_R);
+  const x = (t: number) => (t / total) * W;
   const y = (m: number) => H / 2 - (m / maxAbs) * (H / 2 - PAD_Y);
   let d = `M${x(0)} ${y(0)}`;
   for (const p of points) {
@@ -721,41 +721,54 @@ function MarginChart({ game }: { game: ProvisionalLiveGame }) {
 
   return (
     <section className="card p-3" data-testid="live-margin-chart">
-      <h3 className="mb-1 text-sm font-semibold text-zinc-100">
+      <h3 className="mb-2 text-base font-semibold text-zinc-100">
         Score margin <span className="font-normal text-zinc-400">· {game.homeTeam.teamTricode} perspective</span>
       </h3>
-      <div className="scrollbar-thin overflow-x-auto" data-testid="live-margin-scroll">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Home score margin by game time" className="block h-auto w-full min-w-[560px]">
-        <rect x={x(2160)} y={0} width={x(2880) - x(2160)} height={H} className="fill-amber-400/5" />
-        {periods.slice(1).map((p) => (
-          <line key={p} x1={x(elapsed(p, p <= 4 ? 720 : 300))} x2={x(elapsed(p, p <= 4 ? 720 : 300))} y1={0} y2={H} className="stroke-zinc-800" />
-        ))}
-        <line x1={PAD_L} x2={W - PAD_R} y1={y(0)} y2={y(0)} className="stroke-zinc-600" strokeDasharray="4 3" />
-        <path d={d} className="fill-none stroke-sky-400" strokeWidth={1.8} />
-        {peak && (
-          <g data-testid="live-peak-marker">
-            <circle cx={x(elapsed(peak.period, peak.clockSeconds))} cy={y(peak.homeMargin)} r={4.5} className="fill-amber-400 stroke-zinc-950" />
-            <title>{`Q4 peak: ${game.collapse.peakLeadTeamTricode} +${game.collapse.peakLead} (${game.collapse.peakLeadClock})`}</title>
-          </g>
-        )}
-        <text x={PAD_L - 6} y={PAD_Y + 4} textAnchor="end" className="fill-zinc-400 text-[13px]">
-          {game.homeTeam.teamTricode} +{maxAbs}
-        </text>
-        <text x={PAD_L - 6} y={H - PAD_Y + 2} textAnchor="end" className="fill-zinc-400 text-[13px]">
-          {game.awayTeam.teamTricode} +{maxAbs}
-        </text>
-        {periods.map((p) => (
-          <text
-            key={p}
-            x={(x(elapsed(p, p <= 4 ? 720 : 300)) + x(elapsed(p, 0))) / 2}
-            y={H - 2}
-            textAnchor="middle"
-            className="fill-zinc-500 text-[13px]"
+      <div className="grid grid-cols-[auto_1fr] gap-x-2 text-xs text-zinc-300 sm:text-sm" data-testid="live-margin-scroll">
+        <div className="flex flex-col justify-between py-1 text-right">
+          <span>{game.homeTeam.teamTricode} +{maxAbs}</span>
+          <span>Tie</span>
+          <span>{game.awayTeam.teamTricode} +{maxAbs}</span>
+        </div>
+        <div className="relative">
+          <svg
+            viewBox={`0 0 ${W} ${H}`}
+            preserveAspectRatio="none"
+            role="img"
+            aria-label="Home score margin by game time"
+            className="block h-32 w-full sm:h-48"
           >
-            {formatPeriodLabel(p)}
-          </text>
-        ))}
-      </svg>
+            <rect x={x(2160)} y={0} width={x(2880) - x(2160)} height={H} className="fill-amber-400/5" />
+            {periods.slice(1).map((p) => (
+              <line
+                key={p}
+                x1={x(elapsed(p, p <= 4 ? 720 : 300))}
+                x2={x(elapsed(p, p <= 4 ? 720 : 300))}
+                y1={0}
+                y2={H}
+                vectorEffect="non-scaling-stroke"
+                className="stroke-zinc-800"
+              />
+            ))}
+            <line x1={0} x2={W} y1={y(0)} y2={y(0)} className="stroke-zinc-600" strokeDasharray="4 3" />
+            <path d={d} vectorEffect="non-scaling-stroke" className="fill-none stroke-sky-400" strokeWidth={1.8} />
+          </svg>
+          {peak && (
+            <span
+              data-testid="live-peak-marker"
+              className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-zinc-950 bg-amber-400"
+              style={{ left: `${100 * elapsed(peak.period, peak.clockSeconds) / total}%`, top: `${100 * y(peak.homeMargin) / H}%` }}
+              title={`Q4 peak: ${game.collapse.peakLeadTeamTricode} +${game.collapse.peakLead} (${game.collapse.peakLeadClock})`}
+            />
+          )}
+        </div>
+        <div className="col-start-2 flex pt-1 text-center text-zinc-400">
+          {periods.map((period) => (
+            <span key={period} style={{ width: `${100 * (period <= 4 ? 720 : 300) / total}%` }}>
+              {formatPeriodLabel(period)}
+            </span>
+          ))}
+        </div>
       </div>
     </section>
   );
@@ -773,11 +786,11 @@ function SplitKpis({ team, split }: { team: LiveTeam; split: Split }) {
     { id: "tov", label: "TOV", value: String(s.turnovers) },
   ];
   return (
-    <div data-testid="live-kpis" className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+    <div data-testid="live-kpis" className="card grid grid-cols-4 gap-px overflow-hidden bg-zinc-800 lg:grid-cols-7">
       {items.map((k) => (
-        <div key={k.id} className="card px-3 py-2" title={k.hint}>
-          <div className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">{k.label}</div>
-          <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-zinc-50" data-testid={`live-kpi-${k.id}`}>
+        <div key={k.id} className={`bg-zinc-900 px-1.5 py-2 sm:px-3 ${k.id === "tov" ? "col-span-2 lg:col-span-1" : ""}`} title={k.hint}>
+          <div className="stat-label max-sm:tracking-normal">{k.label}</div>
+          <div className="mt-0.5 text-base font-semibold tabular-nums text-zinc-50 sm:text-lg" data-testid={`live-kpi-${k.id}`}>
             {k.value}
           </div>
           {k.sub && <div className="font-mono text-[11px] text-zinc-500">{k.sub}</div>}
@@ -794,7 +807,7 @@ function LiveShotChart({ shots, label }: { shots: readonly LiveShot[]; label: st
   const plotted = shots.filter((s) => s.x !== null && s.y !== null && isHalfCourt(s.zone));
   return (
     <section className="card p-3" data-testid="live-shot-chart">
-      <h3 className="mb-1 text-sm font-semibold text-zinc-100">
+      <h3 className="mb-2 text-base font-semibold text-zinc-100">
         Shot chart <span className="font-normal text-zinc-400">· {label} · {shots.length} FGA</span>
       </h3>
       <svg viewBox="0 0 500 470" role="img" aria-label={`${label} shot chart`} className="mx-auto block h-auto max-h-80 w-full">
@@ -832,12 +845,13 @@ function LiveZoneTable({ team, split, priors }: { team: LiveTeam; split: Split; 
   const th = "px-1.5 py-1 text-right font-medium";
   return (
     <section className="card p-3" data-testid="live-zone-breakdown">
-      <h3 className="mb-1.5 text-sm font-semibold text-zinc-100">5-Zone Breakdown</h3>
-      <div className="scrollbar-thin overflow-x-auto">
+      <h3 className="mb-2 text-base font-semibold text-zinc-100">5-Zone Breakdown</h3>
+      <p className="mb-1 text-xs text-zinc-400 min-[410px]:hidden">Swipe for more stats →</p>
+      <div className="scrollbar-thin overflow-x-auto" tabIndex={0} role="region" aria-label="Live shot zones">
         <table className="w-full min-w-[360px] text-xs tabular-nums">
-          <thead className="text-[10px] uppercase tracking-wide text-zinc-500">
+          <thead className="stat-label">
             <tr>
-              <th className="px-1.5 py-1 text-left font-medium">Zone</th>
+              <th className="sticky left-0 bg-zinc-900 px-1.5 py-1 text-left font-medium">Zone</th>
               <th className={th}>FGM/FGA</th>
               <th className={th}>Share</th>
               <th className={th}>FG%</th>
@@ -852,7 +866,7 @@ function LiveZoneTable({ team, split, priors }: { team: LiveTeam; split: Split; 
                 deltaPp === null || Math.abs(deltaPp) < 0.05 ? "text-zinc-300" : deltaPp > 0 ? "text-orange-300" : "text-sky-300";
               return (
                 <tr key={zone} className="border-t border-zinc-800/70">
-                  <td className="px-1.5 py-1 text-zinc-200">{ZONE_LABELS[zone].name}</td>
+                  <td className="sticky left-0 bg-zinc-900 px-1.5 py-2 text-zinc-200">{ZONE_LABELS[zone].name}</td>
                   <td className="px-1.5 py-1 text-right font-mono text-zinc-100" data-testid={`live-zone-${zone}`}>
                     {row?.fgm ?? 0}/{row?.fga ?? 0}
                   </td>
@@ -874,14 +888,15 @@ function PlayersTable({ team, final }: { team: LiveTeam; final: boolean }) {
   const th = "px-1.5 py-1 text-right font-medium";
   return (
     <section className="card p-3" data-testid="live-players">
-      <h3 className="mb-1.5 text-sm font-semibold text-zinc-100">
+      <h3 className="mb-2 text-base font-semibold text-zinc-100">
         {final ? "Closing 5" : "On-Court 5"} &amp; box score · {team.teamTricode}
       </h3>
-      <div className="scrollbar-thin overflow-x-auto">
+      <p className="mb-1 text-xs text-zinc-400 sm:hidden">Swipe for more stats →</p>
+      <div className="scrollbar-thin overflow-x-auto" tabIndex={0} role="region" aria-label="Player box score">
         <table className="w-full min-w-[520px] text-xs tabular-nums">
-          <thead className="text-[10px] uppercase tracking-wide text-zinc-500">
+          <thead className="stat-label">
             <tr>
-              <th className="px-1.5 py-1 text-left font-medium">Player</th>
+              <th className="sticky left-0 bg-zinc-900 px-1.5 py-1 text-left font-medium">Player</th>
               <th className={th}>PTS</th>
               <th className={th}>FG</th>
               <th className={th}>3PT</th>
@@ -898,17 +913,17 @@ function PlayersTable({ team, final }: { team: LiveTeam; final: boolean }) {
                 data-testid={`live-player-${p.personId}`}
                 className={`border-t border-zinc-800/70 ${p.oncourt ? "bg-amber-400/5" : ""}`}
               >
-                <td className="whitespace-nowrap px-1.5 py-1 text-zinc-200">
+                <td className="sticky left-0 bg-zinc-900 px-1.5 py-2 text-zinc-200 max-sm:max-w-28 sm:whitespace-nowrap">
                   {p.nameI || p.name}
                   {p.oncourt && (
                     <span
                       data-testid={`live-oncourt-${p.personId}`}
-                      className="ml-1.5 rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
+                      className="ml-1.5 inline-block whitespace-nowrap rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
                     >
                       {final ? "Closing 5" : "On Court"}
                     </span>
                   )}
-                  {p.starter && <span className="ml-1 text-[10px] text-zinc-500">starter</span>}
+                  {p.starter && <span className="ml-1 text-[11px] font-normal">starter</span>}
                 </td>
                 <td className="px-1.5 py-1 text-right font-mono text-zinc-50">{p.points}</td>
                 <td className="px-1.5 py-1 text-right font-mono text-zinc-300">
