@@ -15,7 +15,7 @@ import {
 } from "../shared/schemas.js";
 import { type AssistInputShot, resolveAssistsForGame } from "./assists.js";
 import { buildCollapseDossier, type DossierMetricRow, METRIC_VERSION, type StintSwingCandidate } from "./dossier.js";
-import { type BakeSources, BakeSourceError } from "./sources.js";
+import { type BakeSources, BakeSourceError, DEFAULT_SEASON, isSeasonEndYear } from "./sources.js";
 
 export { METRIC_VERSION };
 export const SCHEMA_VERSION = 1;
@@ -103,12 +103,25 @@ const groupBy = <T>(xs: readonly Row[], map: (r: Row) => T): Map<string, T[]> =>
   return out;
 };
 
-async function loadRawTables(conn: DuckDBConnection, sources: BakeSources): Promise<void> {
+async function assertRawSeason(conn: DuckDBConnection, table: string, season: number): Promise<void> {
+  const columns = await rows(conn, `SELECT name FROM pragma_table_info(${lit(table)}) WHERE lower(name) = 'season'`);
+  if (columns.length === 0) throw new BakeSourceError(`${table}: missing season column (expected ${season})`);
+  const [counts] = await rows(conn, `SELECT count(*) AS total,
+    count(*) FILTER (WHERE CAST(season AS VARCHAR) IS DISTINCT FROM ${lit(String(season))}) AS invalid
+    FROM ${table}`);
+  if (!counts || num(counts.total) === 0) throw new BakeSourceError(`${table}: no rows to verify for season ${season}`);
+  if (num(counts.invalid) > 0) {
+    throw new BakeSourceError(`${table}: ${String(counts.invalid)} rows have missing or mismatched season (expected ${season})`);
+  }
+}
+
+async function loadRawTables(conn: DuckDBConnection, sources: BakeSources, liveSeason: number | null): Promise<void> {
   const load = async (table: string, files: readonly string[]) => {
     if (files.length === 0) throw new BakeSourceError(`no input files for ${table}`);
     await conn.run(
       `CREATE OR REPLACE TEMP TABLE ${table} AS SELECT * FROM read_parquet(${fileList(files)}, filename = true, file_row_number = true)`,
     );
+    if (liveSeason !== null) await assertRawSeason(conn, table, liveSeason);
     // One file per dataset-game: a game split across files would defeat the physical-order pairing.
     const split = await rows(
       conn,
@@ -257,14 +270,16 @@ const toMetrics = (r: Row): DossierMetricRow & { loserTeamId: number } => {
 /** Runs the deterministic DuckDB bake (sql/01..04) over the given Parquet sources. */
 export async function runDuckDbBake(
   sources: BakeSources,
-  options: { gameDates?: ReadonlyMap<string, string> } = {},
+  options: { season?: number; gameDates?: ReadonlyMap<string, string> } = {},
 ): Promise<DuckDbBakeResult> {
+  const liveSeason = sources.mode === "live" ? options.season ?? DEFAULT_SEASON : null;
+  if (liveSeason !== null && !isSeasonEndYear(liveSeason)) throw new BakeSourceError("invalid live bake season");
   const instance = await DuckDBInstance.create(":memory:");
   let conn: DuckDBConnection | undefined;
   try {
     conn = await instance.connect();
     const c = conn;
-    await loadRawTables(c, sources);
+    await loadRawTables(c, sources, liveSeason);
 
     const gameDates = new Map<string, string>(Object.entries(sources.gameDates));
     if (sources.teamGameLogsFile) {

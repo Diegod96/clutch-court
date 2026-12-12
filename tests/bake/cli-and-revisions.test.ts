@@ -1,15 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readlink, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
+import { DuckDBInstance } from "@duckdb/node-api";
 import type { BaseMessage } from "@langchain/core/messages";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StructuredDiagnosisRunner } from "../../src/bake/ai/providers.js";
 import { BakeAbortError, BakeUsageError, type BakeCliOptions, type DiagnoseGameHook, parseBakeArgs, runBake } from "../../src/bake/cli.js";
-import { BakeSourceError, fetchLiveSources, liveUpstreamTag, loadFixtureSources, REPO_ROOT, RELEASE_API_BASE_URL, RELEASE_BASE_URL } from "../../src/bake/sources.js";
+import { type BakeSources, BakeSourceError, fetchLiveSources, liveUpstreamTag, loadFixtureSources, REPO_ROOT, RELEASE_API_BASE_URL, RELEASE_BASE_URL } from "../../src/bake/sources.js";
 import {
   type FindingId,
   GameBundleSchema,
@@ -23,11 +24,26 @@ import {
 import { BAKE_TIMEOUT, cleanupTempDirs, makeTempDir } from "./helpers.js";
 
 // Positive-fixture gate: optionally swap one default fixture dir for another while keeping "default fixtures" mode.
-const swap = vi.hoisted(() => ({ from: null as string | null, to: null as string | null }));
+const swap = vi.hoisted(() => ({ from: null as string | null, to: null as string | null, repo: null as string | null }));
+const renameFailure = vi.hoisted(() => ({ when: null as ((from: string, to: string) => boolean) | null }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (renameFailure.when?.(String(args[0]), String(args[1]))) {
+        renameFailure.when = null;
+        throw new Error("injected publication rename failure");
+      }
+      return actual.rename(...args);
+    },
+  };
+});
 vi.mock("../../src/bake/sources.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/bake/sources.js")>();
   return {
     ...actual,
+    get REPO_ROOT() { return swap.repo ?? actual.REPO_ROOT; },
     loadFixtureSources: (dirs?: readonly string[]) => {
       const { from, to } = swap;
       if (!from || !to) return actual.loadFixtureSources(dirs);
@@ -55,6 +71,7 @@ async function snapshot(dir: string): Promise<Record<string, string> | null> {
     for (const e of await readdir(d, { withFileTypes: true })) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) await walk(join(d, e.name), r);
+      else if (e.isSymbolicLink()) out[r] = `link:${await readlink(join(d, e.name))}`;
       else out[r] = createHash("sha256").update(await readFile(join(d, e.name))).digest("hex");
     }
   };
@@ -131,6 +148,8 @@ afterAll(cleanupTempDirs);
 afterEach(() => {
   swap.from = null;
   swap.to = null;
+  swap.repo = null;
+  renameFailure.when = null;
 });
 
 describe("parseBakeArgs", () => {
@@ -145,13 +164,20 @@ describe("parseBakeArgs", () => {
       allowRegressions: ["0022600110", "0022600181"],
       prevOrigin: "http://127.0.0.1:9",
     });
-    expect(parseBakeArgs(["--fixtures", "--fixture-dirs=a,b", "--prev-dir=prev", "--prev-manifest", "m.json"])).toEqual({
+    expect(parseBakeArgs(["--fixtures", "--fixture-dirs=a,b", "--prev-manifest", "m.json"])).toEqual({
       mode: "fixtures",
       noAi: false,
       fixtureDirs: ["a", "b"],
-      prevDir: "prev",
       prevManifest: "m.json",
     });
+  });
+
+  it.each([
+    ["--prev-manifest=local.json", "--prev-origin=https://example.test"],
+    ["--prev-dir=backup", "--prev-origin=https://example.test"],
+    ["--prev-manifest=local.json", "--prev-dir=backup"],
+  ])("rejects ambiguous prior sources %s and %s", (...flags) => {
+    expect(() => parseBakeArgs(["--live", ...flags])).toThrow("choose one of --prev-origin, --prev-dir, or --prev-manifest");
   });
 
   it("parses --ai-cache and --live-cache-dir", () => {
@@ -276,6 +302,116 @@ describe("runBake --fixtures", { timeout: BAKE_TIMEOUT }, () => {
     expect(existsSync(join(out, "revisions", a.revision))).toBe(false);
     expect((await validatePublished(out)).revision).toBe(c.revision);
   });
+
+  it("reuses an intact immutable revision directory on a no-op", async () => {
+    const out = await makeTempDir();
+    const { revision } = await bake(out, [FLAGSHIP]);
+    const dir = join(out, "revisions", revision);
+    const before = await stat(dir);
+    expect((await bake(out, [FLAGSHIP])).noOp).toBe(true);
+    expect((await stat(dir)).ino).toBe(before.ino);
+  });
+
+  it.each([
+    ["baseline gameCount mismatch", /gameCount=99, expected 2 indexed games/],
+    ["unindexed game file", /games inventory/],
+    ["team profiles without baselines", /teams inventory/],
+    ["unlisted team profile", /teams inventory/],
+  ])("verify-dist rejects %s in a retained revision", async (corruption, message) => {
+    const out = await makeTempDir();
+    const prior = await bake(out, [FLAGSHIP, CONTROL]);
+    await bake(out, [FLAGSHIP, CONTROL, BOUNDARY]);
+    const dir = join(out, "revisions", prior.revision);
+    const baselinePath = join(dir, "baselines.json");
+    if (corruption === "baseline gameCount mismatch") {
+      const baselines = SeasonBaselinesSchema.parse(await readJson(baselinePath));
+      await writeFile(baselinePath, JSON.stringify({ ...baselines, gameCount: 99 }));
+    } else if (corruption === "unindexed game file") {
+      const indexPath = join(dir, "index.json");
+      const index = GameIndexSchema.parse(await readJson(indexPath));
+      await writeFile(indexPath, JSON.stringify({ ...index, games: index.games.slice(0, 1) }));
+    } else if (corruption === "team profiles without baselines") {
+      await rm(baselinePath);
+    } else {
+      await cp(join(dir, "teams", "HOU.json"), join(dir, "teams", "ORP.json"));
+    }
+    const result = verifyDist(out);
+    expect(result.code).toBe(1);
+    expect(result.output).toMatch(message);
+  });
+
+  it.each(["active", "rollback"])("keeps the manifest and files intact if the %s revision's directory is mis-cased", async (role) => {
+    const out = await makeTempDir();
+    const first = await bake(out, [FLAGSHIP]);
+    const current = await bake(out, [FLAGSHIP, CONTROL]);
+    const rev = role === "active" ? current.revision : first.revision;
+    const revisions = join(out, "revisions");
+    const split = rev.lastIndexOf("-") + 1;
+    const alias = `${rev.slice(0, split)}${rev.slice(split).toUpperCase()}`;
+    expect(alias).not.toBe(rev);
+    const intermediate = join(revisions, "temporary-name");
+    await rename(join(revisions, rev), intermediate);
+    await rename(intermediate, join(revisions, alias));
+    const before = await snapshot(out);
+
+    await expect(bake(out, [FLAGSHIP, CONTROL])).rejects.toThrow(`expected ${rev}`);
+    expect(await snapshot(out)).toEqual(before);
+    expect(await readdir(revisions)).toContain(alias);
+  });
+
+  it("repairs a no-op revision whose valid JSON does not match its immutable content", async () => {
+    const out = await makeTempDir();
+    const { revision } = await bake(out, [FLAGSHIP]);
+    const dir = join(out, "revisions", revision);
+    const before = await snapshot(dir);
+    const baselines = join(dir, "baselines.json");
+    const corrupt = { ...SeasonBaselinesSchema.parse(await readJson(baselines)), gameCount: 99 };
+    await writeFile(baselines, JSON.stringify(corrupt));
+
+    expect((await bake(out, [FLAGSHIP])).noOp).toBe(true);
+    expect(await snapshot(dir)).toEqual(before);
+  });
+
+  it.each(["revision install", "manifest commit"])("restores the displaced active directory if %s fails", async (failure) => {
+    const out = await makeTempDir();
+    const { revision } = await bake(out, [FLAGSHIP]);
+    const dir = join(out, "revisions", revision);
+    await writeFile(join(dir, "unexpected-file"), "force a replacement while public JSON remains readable");
+    const previous = await snapshot(out);
+    const inode = (await stat(dir)).ino;
+    renameFailure.when = (from, to) => from.includes("/.staging-")
+      && (failure === "revision install" ? to.endsWith(`/revisions/${revision}`) : to.endsWith("/manifest.json"));
+
+    await expect(bake(out, [FLAGSHIP])).rejects.toThrow("injected publication rename failure");
+    expect(await snapshot(out)).toEqual(previous);
+    expect((await stat(dir)).ino).toBe(inode);
+    expect(await revisionsOnDisk(out)).toEqual([revision]);
+    await validatePublished(out);
+  });
+
+  it.each(["displaced backup", "staging directory"])("preserves recovery files when retrying with a leftover %s", async (leftover) => {
+    const out = await makeTempDir();
+    const prior = await bake(out, [FLAGSHIP]);
+    const active = await bake(out, [FLAGSHIP, CONTROL]);
+    const revisions = join(out, "revisions");
+    if (leftover === "displaced backup") {
+      await rename(join(revisions, active.revision), join(revisions, `${active.revision}.old-0123456789abcdef`));
+    } else {
+      const staging = join(out, ".staging-1-crashed");
+      await mkdir(staging);
+      await writeFile(join(staging, "manifest.json"), "uncommitted candidate");
+      const installed = join(revisions, "newly-installed-revision");
+      await mkdir(installed);
+      await writeFile(join(installed, "index.json"), "uncommitted candidate index");
+    }
+    const before = await snapshot(out);
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { noAi: false, diagnoseGame })).rejects.toThrow("interrupted publication");
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual(before);
+    expect(await readJson(join(out, "manifest.json"))).toMatchObject({ revision: active.revision, previousRevision: prior.revision });
+  });
 });
 
 describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, () => {
@@ -315,6 +451,12 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     server = undefined;
   });
 
+  async function withoutIndexedGame(dir: string, rev: string, gameId: string): Promise<void> {
+    const path = join(dir, "revisions", rev, "index.json");
+    const index = GameIndexSchema.parse(await readJson(path));
+    await writeFile(path, JSON.stringify({ ...index, games: index.games.filter((game) => game.gameId !== gameId) }));
+  }
+
   it("restores the previous revision from a JSON origin into a fresh output dir", async () => {
     const published = await makeTempDir();
     const a = await bake(published, [FLAGSHIP, CONTROL]);
@@ -333,6 +475,295 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     expect(existsSync(join(out, "revisions", a.revision, "baselines.json"))).toBe(true);
     expect(requests).toContain(`/revisions/${a.revision}/teams/DEN.json`);
     expect(verifyDist(out).code).toBe(0);
+  });
+
+  it("uses newer local history when an explicit origin falls back to its parent", async () => {
+    const published = await makeTempDir();
+    const a = await bake(published, [FLAGSHIP]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP]);
+    const b = await bake(out, [FLAGSHIP, CONTROL]);
+    const prevOrigin = await serve(published, () => false);
+
+    const before = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP], { prevOrigin })).rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(await snapshot(out)).toEqual(before);
+    const noOp = await bake(out, [FLAGSHIP, CONTROL], { prevOrigin });
+    expect(noOp.noOp).toBe(true);
+    expect(noOp.previousRevision).toBe(a.revision);
+
+    const rollback = await bake(out, [FLAGSHIP], { prevOrigin, allowRegressions: ["0022600181"] });
+    expect(rollback.revision).toBe(a.revision);
+    expect(rollback.previousRevision).toBe(b.revision);
+    const unchanged = await bake(out, [FLAGSHIP], { prevOrigin });
+    expect(unchanged.noOp).toBe(true);
+    expect(unchanged.previousRevision).toBe(b.revision);
+    await validatePublished(out);
+  });
+
+  it("guards deployed games during a later bake after an authorized local rollback", async () => {
+    const published = await makeTempDir();
+    const deployed = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const prevOrigin = await serve(published, () => false);
+    const rollback = await bake(out, [FLAGSHIP], { prevOrigin, allowRegressions: ["0022600181"] });
+    expect(rollback.previousRevision).toBe(deployed.revision);
+
+    // Even a cache with a matching ID and internally consistent inventory can undercount the deployed games.
+    const cached = join(out, "revisions", deployed.revision);
+    const indexPath = join(cached, "index.json");
+    const index = GameIndexSchema.parse(await readJson(indexPath));
+    await writeFile(indexPath, JSON.stringify({ ...index, games: index.games.filter((game) => game.gameId !== "0022600181") }));
+    await rm(join(cached, "games", "0022600181.json"));
+    const before = await snapshot(out);
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin, noAi: false, diagnoseGame }))
+      .rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual(before);
+    expect(requests).toContain(`/revisions/${deployed.revision}/index.json`);
+
+    const allowed = await bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin, allowRegressions: ["0022600181"] });
+    expect(allowed.index.games.map((game) => game.gameId)).toEqual(["0022600110", "0022600335"]);
+  });
+
+  it.each(["origin", "manifest URL"])("preserves intact local history when the same revision's %s index is truncated", async (source) => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const dir = join(out, "revisions", ab.revision);
+    const complete = await snapshot(dir);
+    await withoutIndexedGame(published, ab.revision, "0022600181");
+    const origin = await serve(published, () => false);
+    const supplied = source === "origin" ? { prevOrigin: origin } : { prevManifest: `${origin}/manifest.json?fresh=1` };
+    const before = await snapshot(out);
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], { ...supplied, noAi: false, diagnoseGame }))
+      .rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual(before);
+
+    const rollback = await bake(out, [FLAGSHIP], { ...supplied, allowRegressions: ["0022600181"] });
+    expect(rollback.previousRevision).toBe(ab.revision);
+    expect(await snapshot(dir)).toEqual(complete);
+    const unchanged = await bake(out, [FLAGSHIP], { ...supplied, allowRegressions: ["0022600181"] });
+    expect(unchanged.noOp).toBe(true);
+    expect(unchanged.previousRevision).toBe(ab.revision);
+    expect(await snapshot(dir)).toEqual(complete);
+    expect(requests.some((path) => path.includes("/games/"))).toBe(false);
+    expect(verifyDist(out).code).toBe(0);
+
+    await withoutIndexedGame(out, ab.revision, "0022600181");
+    const incomplete = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP], { ...supplied, allowRegressions: ["0022600181"] }))
+      .rejects.toThrow(/could not be restored.*0022600181/);
+    expect(await snapshot(out)).toEqual(incomplete);
+    expect(existsSync(join(dir, "games", "0022600181.json"))).toBe(true);
+  });
+
+  it("rejects a truncated origin without a complete local copy despite a slate allowance", async () => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    await withoutIndexedGame(published, ab.revision, "0022600181");
+    const prevOrigin = await serve(published, () => false);
+    const out = await makeTempDir();
+
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin, allowRegressions: ["0022600181"] }))
+      .rejects.toThrow(/could not be restored.*gameCount 2 != indexed game count 1/);
+    expect(requests.some((path) => path.includes("/games/"))).toBe(false);
+    expect(await snapshot(out)).toEqual({});
+  });
+
+  it("does not treat a lower self-consistent cache count as proof that a declared game vanished", async () => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    await withoutIndexedGame(published, ab.revision, "0022600181");
+    await withoutIndexedGame(out, ab.revision, "0022600181");
+    const dir = join(out, "revisions", ab.revision);
+    await rm(join(dir, "games", "0022600181.json"));
+    const baselinesPath = join(dir, "baselines.json");
+    const baselines = SeasonBaselinesSchema.parse(await readJson(baselinesPath));
+    await writeFile(baselinesPath, JSON.stringify({ ...baselines, gameCount: 1 }));
+    const prevOrigin = await serve(published, () => false);
+    const before = await snapshot(out);
+
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], { prevOrigin })).rejects.toThrow("would retain 1 of at least 2 declared games");
+    expect(await snapshot(out)).toEqual(before);
+  });
+
+  it.each(["prevDir", "prevManifest"] as const)("protects complete and incomplete copies independently through %s", async (source) => {
+    const backup = await makeTempDir();
+    const ab = await bake(backup, [FLAGSHIP, CONTROL]);
+    const backupDir = join(backup, "revisions", ab.revision);
+    const backupIndex = await readFile(join(backupDir, "index.json"));
+    const options = { [source]: source === "prevDir" ? backup : join(backup, "manifest.json") };
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const localDir = join(out, "revisions", ab.revision);
+    const complete = await snapshot(localDir);
+    await withoutIndexedGame(backup, ab.revision, "0022600181");
+
+    const before = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], options)).rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(await snapshot(out)).toEqual(before);
+
+    await writeFile(join(backupDir, "index.json"), backupIndex);
+    await withoutIndexedGame(out, ab.revision, "0022600181");
+    await rm(join(localDir, "games", "0022600181.json"));
+    const truncated = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP, BOUNDARY], options)).rejects.toThrow("regression: published game 0022600181 is now missing");
+    expect(await snapshot(out)).toEqual(truncated);
+
+    const repaired = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], options);
+    expect(repaired.previousRevision).toBe(ab.revision);
+    expect(await snapshot(localDir)).toEqual(complete);
+  });
+
+  it("rejects conflicting prior options in programmatic bakes before fetching", async () => {
+    const out = await makeTempDir();
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(bake(out, [FLAGSHIP], { prevOrigin: "https://example.test", prevManifest: "local.json", fetchImpl }))
+      .rejects.toThrow("choose one of --prev-origin, --prev-dir, or --prev-manifest");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual({});
+  });
+
+  it.each(["missing", "truncated"])("preserves surviving team profiles when local baselines are missing and origin baselines are %s", async (corruption) => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const prior = join(out, "revisions", ab.revision);
+    const complete = await snapshot(prior);
+    const originBaselines = join(published, "revisions", ab.revision, "baselines.json");
+    const baselines = await readFile(originBaselines);
+    await rm(join(prior, "baselines.json"));
+    if (corruption === "missing") {
+      await rm(originBaselines);
+    } else {
+      const parsed = SeasonBaselinesSchema.parse(JSON.parse(baselines.toString("utf8")));
+      await writeFile(originBaselines, JSON.stringify({
+        ...parsed,
+        teams: parsed.teams.filter((team) => team.tricode !== "HOU"),
+        players: parsed.players.filter((player) => !player.teamTricodes.includes("HOU")),
+      }));
+    }
+    const prevOrigin = await serve(published, () => false);
+    const before = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin })).rejects.toThrow(/could not be restored.*discard known team profiles/);
+    expect(await snapshot(out)).toEqual(before);
+
+    await writeFile(originBaselines, baselines);
+    const repaired = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin });
+    expect(repaired.previousRevision).toBe(ab.revision);
+    expect(await snapshot(prior)).toEqual(complete);
+    expect(verifyDist(out).code).toBe(0);
+  });
+
+  it("does not restore an origin-only revision as legacy when indexed teams still have profiles", async () => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    await rm(join(published, "revisions", ab.revision, "baselines.json"));
+    const prevOrigin = await serve(published, () => false);
+    const out = await makeTempDir();
+
+    await expect(bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin })).rejects.toThrow(/could not be restored.*discard known team profiles/);
+    expect(requests).toContain(`/revisions/${ab.revision}/teams/HOU.json`);
+    expect(requests.some((path) => path.includes("/games/"))).toBe(false);
+    expect(await snapshot(out)).toEqual({});
+  });
+
+  it("prefers the deployed rollback pointer when the active revisions agree", async () => {
+    const published = await makeTempDir();
+    const ab = await bake(published, [FLAGSHIP, CONTROL]);
+    const abc = await bake(published, [FLAGSHIP, CONTROL, BOUNDARY]);
+    const restored = await bake(published, [FLAGSHIP, CONTROL], { allowRegressions: ["0022600335"] });
+    expect(restored.revision).toBe(ab.revision);
+    expect(restored.previousRevision).toBe(abc.revision);
+
+    const out = await makeTempDir();
+    const a = await bake(out, [FLAGSHIP]);
+    expect((await bake(out, [FLAGSHIP, CONTROL])).previousRevision).toBe(a.revision);
+    const prevOrigin = await serve(published, () => false);
+    const next = await bake(out, [FLAGSHIP, CONTROL], { prevOrigin });
+
+    expect(next.noOp).toBe(true);
+    expect(next.previousRevision).toBe(abc.revision);
+    expect(await revisionsOnDisk(out)).toEqual([ab.revision, abc.revision].sort());
+    expect(await snapshot(join(out, "revisions", abc.revision))).toEqual(await snapshot(join(published, "revisions", abc.revision)));
+    await validatePublished(out);
+  });
+
+  it.each(["team profiles without baselines", "game not declared in index"])("rejects %s locally and restores from a complete origin", async (corruption) => {
+    const published = await makeTempDir();
+    const prior = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL]);
+    const dir = join(out, "revisions", prior.revision);
+    if (corruption === "team profiles without baselines") {
+      await rm(join(dir, "baselines.json"));
+    } else {
+      const path = join(dir, "index.json");
+      const index = GameIndexSchema.parse(await readJson(path));
+      await writeFile(path, JSON.stringify({ ...index, games: index.games.slice(0, 1) }));
+    }
+    const before = await snapshot(out);
+    await expect(bake(out, [FLAGSHIP, CONTROL, BOUNDARY])).rejects.toThrow(`previous revision ${prior.revision} could not be restored`);
+    expect(await snapshot(out)).toEqual(before);
+
+    const prevOrigin = await serve(published, () => false);
+    const next = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin });
+    expect(next.previousRevision).toBe(prior.revision);
+    expect(requests).toContain(`/revisions/${prior.revision}/games/0022600181.json`);
+    expect(await snapshot(dir)).toEqual(await snapshot(join(published, "revisions", prior.revision)));
+    expect(verifyDist(out).code).toBe(0);
+  });
+
+  it("keeps a genuine legacy revision without local season artifacts", async () => {
+    const out = await makeTempDir();
+    const first = await bake(out, [FLAGSHIP]);
+    await makeLegacy(out, first.revision);
+    const prior = join(out, "revisions", first.revision);
+    const before = await snapshot(prior);
+
+    const next = await bake(out, [FLAGSHIP, CONTROL]);
+    expect(next.previousRevision).toBe(first.revision);
+    expect(await snapshot(prior)).toEqual(before);
+    expect(verifyDist(out).code).toBe(0);
+  });
+
+  it("restores a deployed successor of the cached local revision", async () => {
+    const published = await makeTempDir();
+    const a = await bake(published, [FLAGSHIP]);
+    const b = await bake(published, [FLAGSHIP, CONTROL]);
+    const out = await makeTempDir();
+    expect((await bake(out, [FLAGSHIP])).revision).toBe(a.revision);
+    const prevOrigin = await serve(published, () => false);
+
+    const c = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY], { prevOrigin });
+    expect(c.previousRevision).toBe(b.revision);
+    expect(await revisionsOnDisk(out)).toEqual([b.revision, c.revision].sort());
+    await validatePublished(out);
+  });
+
+  it("rejects unrelated local and explicit histories before AI or publication", async () => {
+    const published = await makeTempDir();
+    await bake(published, [FLAGSHIP]);
+    const out = await makeTempDir();
+    await bake(out, [CONTROL]);
+    const before = await snapshot(out);
+    const prevOrigin = await serve(published, () => false);
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(bake(out, [FLAGSHIP, CONTROL], { prevOrigin, noAi: false, diagnoseGame })).rejects.toThrow("conflicting histories");
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toEqual(before);
   });
 
   it.each([
@@ -571,19 +1002,107 @@ describe("fetchLiveSources SHA-256 verification", () => {
 });
 
 describe("live bake season boundaries", { timeout: BAKE_TIMEOUT }, () => {
+  const inputKeys = ["pbpFiles", "lineupFiles", "possessionFiles"] as const;
+  const fixtureSources = new Map<string, Promise<BakeSources>>();
+  const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
+
+  async function copyParquet(input: string, output: string, projection: string, filter = ""): Promise<void> {
+    const db = await DuckDBInstance.create(":memory:");
+    const conn = await db.connect();
+    try {
+      await conn.run(`COPY (SELECT ${projection} FROM read_parquet(${sqlString(input)}, file_row_number = true)
+        ${filter} ORDER BY file_row_number) TO ${sqlString(output)} (FORMAT parquet)`);
+    } finally {
+      conn.closeSync();
+      db.closeSync();
+    }
+  }
+
+  async function makeLiveFixture(dir: string, season: number): Promise<BakeSources> {
+    const fixture = await loadFixtureSources([dir]);
+    const temp = await makeTempDir();
+    const year = String(season - 1);
+    const remapId = (id: string) => `${id.slice(0, 3)}${year.slice(-2)}${id.slice(5)}`;
+    const live: BakeSources = {
+      ...fixture,
+      mode: "live",
+      upstreamTag: liveUpstreamTag(season),
+      fileSha256: {},
+      gameDates: Object.fromEntries(Object.entries(fixture.gameDates).map(([id, date]) => [remapId(id), `${year}${date.slice(4)}`])),
+    };
+    for (const key of inputKeys) {
+      const path = join(temp, `${key}.parquet`);
+      // The committed fixture's possessions are a projection without season. Live assets carry it.
+      const columns = key === "possessionFiles" ? "file_row_number, game_id" : "file_row_number, game_id, season";
+      await copyParquet(fixture[key][0]!, path, `* EXCLUDE (${columns}),
+        substr(game_id, 1, 3) || ${sqlString(year.slice(-2))} || substr(game_id, 6) AS game_id, ${season}::BIGINT AS season`);
+      live[key] = [path];
+    }
+    return live;
+  }
+
+  async function liveFixtureSources(dirs: string[], season: number): Promise<BakeSources> {
+    const inputs = await Promise.all(dirs.map((dir) => {
+      const key = `${dir}@${season}`;
+      let source = fixtureSources.get(key);
+      if (!source) {
+        source = makeLiveFixture(dir, season);
+        fixtureSources.set(key, source);
+      }
+      return source;
+    }));
+    return {
+      mode: "live",
+      upstreamTag: liveUpstreamTag(season),
+      pbpFiles: inputs.flatMap((i) => i.pbpFiles),
+      lineupFiles: inputs.flatMap((i) => i.lineupFiles),
+      possessionFiles: inputs.flatMap((i) => i.possessionFiles),
+      gameDates: Object.assign({}, ...inputs.map((i) => i.gameDates)),
+      fileSha256: {},
+    };
+  }
+
   const liveBake = async (outDir: string, dirs: string[], extra: Partial<BakeCliOptions> = {}) => {
     const season = extra.season ?? 2027;
-    const sources = { ...(await loadFixtureSources(dirs)), mode: "live" as const, upstreamTag: liveUpstreamTag(season) };
+    const sources = await liveFixtureSources(dirs, season);
     return runBake({ mode: "live", sources, outDir, noAi: true, log: silent, ...extra });
   };
 
   it("rejects an alternate season in public/, including an alias to a subdirectory", async () => {
+    swap.repo = await makeTempDir();
+    const publicDir = join(swap.repo, "public");
+    await mkdir(publicDir);
     const fetchImpl = vi.fn<typeof fetch>();
     await expect(runBake({ mode: "live", season: 2026, fetchImpl })).rejects.toThrow("requires --out outside public/");
-    const alias = join(await makeTempDir(), "public-alias");
-    await symlink(join(REPO_ROOT, "public"), alias, "dir");
+    const alias = join(swap.repo, "public-alias");
+    await symlink(publicDir, alias, "dir");
     await expect(runBake({ mode: "live", season: 2026, outDir: join(alias, "alternate"), fetchImpl })).rejects.toThrow(BakeUsageError);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("checks native casing of the public ancestor of a missing output directory", async () => {
+    swap.repo = await makeTempDir();
+    const lower = join(swap.repo, "public");
+    const upper = join(swap.repo, "PUBLIC");
+    const cache = join(swap.repo, "raw");
+    await mkdir(lower);
+    await mkdir(cache);
+    await writeFile(join(lower, "sentinel.txt"), "disposable public tree");
+    const caseInsensitive = existsSync(upper);
+    const before = await snapshot(swap.repo);
+    const fetchImpl = vi.fn<typeof fetch>(async () => { throw new Error("independent output path passed the guard"); });
+    const outDir = join(upper, "test-preview");
+    const result = runBake({ mode: "live", season: 2026, outDir, liveCacheDir: cache, fetchImpl });
+
+    if (caseInsensitive) {
+      await expect(result).rejects.toThrow("requires --out outside public/");
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } else {
+      await expect(result).rejects.toThrow("independent output path passed the guard");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+    expect(existsSync(outDir)).toBe(false);
+    expect(await snapshot(swap.repo)).toEqual(before);
   });
 
   it("checks both the local output season and an explicit previous origin before downloading", async () => {
@@ -614,14 +1133,112 @@ describe("live bake season boundaries", { timeout: BAKE_TIMEOUT }, () => {
     expect(await snapshot(out)).toEqual(before);
   });
 
+  it("rejects a revisions symlink before a no-op can prune the disposable public output", async () => {
+    const root = await makeTempDir();
+    const publicOutput = join(root, "public");
+    const alternate = join(root, "alternate");
+    await liveBake(publicOutput, [CONTROL]);
+    const history = await liveBake(alternate, [FLAGSHIP], { season: 2026 });
+    const publicRevisions = join(publicOutput, "revisions");
+    const alternateRevisions = join(alternate, "revisions");
+    await cp(join(alternateRevisions, history.revision), join(publicRevisions, history.revision), { recursive: true });
+    await rm(alternateRevisions, { recursive: true });
+    await symlink(publicRevisions, alternateRevisions, "dir");
+    const before = await snapshot(root);
+
+    await expect(liveBake(alternate, [FLAGSHIP], { season: 2026 })).rejects.toThrow(/publication directory is redirected.*revisions/);
+    expect(await snapshot(root)).toEqual(before);
+    await validatePublished(publicOutput);
+  });
+
+  it("checks the destination again if revisions is redirected during the bake", async () => {
+    const root = await makeTempDir();
+    const out = join(root, "alternate");
+    const publicOutput = join(root, "public");
+    await liveBake(publicOutput, [CONTROL]);
+    const before = await snapshot(publicOutput);
+    await mkdir(out);
+    const revisions = join(out, "revisions");
+
+    await expect(liveBake(out, [FLAGSHIP], {
+      season: 2026,
+      noAi: false,
+      diagnoseGame: async () => {
+        await symlink(join(publicOutput, "revisions"), revisions, "dir");
+        return { diagnoses: [], aiCallsUsed: 0 };
+      },
+    })).rejects.toThrow(/publication directory is redirected/);
+    expect(await snapshot(publicOutput)).toEqual(before);
+    expect(existsSync(revisions)).toBe(true);
+  });
+
+  it("rejects a supplied revision name outside the revisions directory", async () => {
+    const out = await makeTempDir();
+    const current = await liveBake(out, [FLAGSHIP]);
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ ...current.manifest, previousRevision: "../redirected" }));
+    const before = await snapshot(out);
+
+    await expect(runBake({ mode: "live", outDir: out, prevOrigin: "https://previous.example", fetchImpl })).rejects.toThrow("invalid revision name");
+    expect(await snapshot(out)).toEqual(before);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a matching release digest when the fetched rows belong to another season", async () => {
+    const sources = await liveFixtureSources([FLAGSHIP], 2027);
+    const assets = [
+      ["nba_stats_pbp", "nba_play_by_play_2026.parquet", new Uint8Array(await readFile(sources.pbpFiles[0]!))],
+      ["nba_stats_game_lineups", "nba_lineups_2026.parquet", new Uint8Array(await readFile(sources.lineupFiles[0]!))],
+      ["nba_stats_possessions", "nba_possessions_2026.parquet", new Uint8Array(await readFile(sources.possessionFiles[0]!))],
+    ] as const;
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      for (const [tag, name, bytes] of assets) {
+        if (url === `${RELEASE_BASE_URL}/${tag}/${name}`) return new Response(bytes);
+        if (url === `${RELEASE_API_BASE_URL}/${tag}`) {
+          return Response.json({ assets: [{ name, digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` }] });
+        }
+      }
+      return new Response("missing", { status: 404 });
+    });
+    const tmp = await makeTempDir();
+    const outDir = join(tmp, "out");
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(runBake({ mode: "live", season: 2026, outDir, liveCacheDir: join(tmp, "raw"), fetchImpl, diagnoseGame, log: silent }))
+      .rejects.toThrow(/raw_pbp:.*mismatched season.*2026/);
+    expect(await readdir(join(tmp, "raw"))).toHaveLength(3);
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(outDir)).toBeNull();
+  });
+
+  it.each([
+    ["lineupFiles", "* EXCLUDE (file_row_number, season), 2027::BIGINT AS season", "", /raw_lineups:.*mismatched/],
+    ["possessionFiles", "* EXCLUDE (file_row_number, season), CASE WHEN file_row_number = 0 THEN 2027 ELSE season END AS season", "", /raw_possessions: 1 rows.*mismatched/],
+    ["lineupFiles", "* EXCLUDE (file_row_number, season), CASE WHEN file_row_number = 0 THEN NULL ELSE season END AS season", "", /raw_lineups: 1 rows.*missing/],
+    ["possessionFiles", "* EXCLUDE (file_row_number, season)", "", /raw_possessions: missing season column/],
+    ["pbpFiles", "* EXCLUDE (file_row_number)", "WHERE false", /raw_pbp: no rows to verify/],
+  ] as const)("fails admission for invalid %s with %s", async (key, projection, filter, error) => {
+    const inputs = await liveFixtureSources([FLAGSHIP], 2026);
+    const tmp = await makeTempDir();
+    const source = join(tmp, "invalid.parquet");
+    await copyParquet(inputs[key][0]!, source, projection, filter);
+    const out = join(tmp, "out");
+    const diagnoseGame = vi.fn<DiagnoseGameHook>();
+
+    await expect(runBake({ mode: "live", season: 2026, sources: { ...inputs, [key]: [source] }, outDir: out, diagnoseGame, log: silent }))
+      .rejects.toThrow(error);
+    expect(diagnoseGame).not.toHaveBeenCalled();
+    expect(await snapshot(out)).toBeNull();
+  });
+
   it("publishes an isolated alternate season, enforces regressions, and carries forward same-season revisions", async () => {
     const out = await makeTempDir();
     const options = { season: 2026 };
     const first = await liveBake(out, [FLAGSHIP], options);
     expect(first.previousRevision).toBeNull();
     expect(first.manifest.upstreamTag).toBe(liveUpstreamTag(2026));
+    expect(first.index.games[0]).toMatchObject({ gameId: "0022500110", gameDate: "2025-10-24" });
     const before = await snapshot(out);
-    await expect(liveBake(out, [CONTROL], options)).rejects.toThrow("regression: published game 0022600110 is now missing");
+    await expect(liveBake(out, [CONTROL], options)).rejects.toThrow("regression: published game 0022500110 is now missing");
     expect(await snapshot(out)).toEqual(before);
 
     const next = await liveBake(out, [FLAGSHIP, CONTROL], options);
