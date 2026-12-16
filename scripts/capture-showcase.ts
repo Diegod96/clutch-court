@@ -1,15 +1,16 @@
-// Repeatable recruiter-showcase capture: `pnpm build && pnpm showcase:capture [--url <baseUrl>] [--live-api] [--no-video]`.
+// From a clean checkout: `pnpm build && pnpm bake --fixtures --no-ai --out=dist && pnpm showcase:capture`.
+// Capture options: `pnpm showcase:capture [--url <baseUrl>] [--live-api] [--no-video]`.
 //
 // - Serves the built `dist/` with `vite preview` on 127.0.0.1:4179 (unless --url is given) and stops it in `finally`.
 // - Route-mocks every `/api/live/*` call from the committed `fixtures/live/` files (unless --live-api), so the run is
 //   fully offline and deterministic even on NBA off-days. Requests to cdn.nba.com / stats.nba.com are always aborted.
-// - Writes 1440×900 @2x screenshots to docs/media/, a 1200×630 Open Graph card to public/og-card.png, and a ~20 s
-//   1280×720 walkthrough to tmp/clutchcourt-demo.mp4 (transcoded with ffmpeg when it is on PATH; tmp/ is gitignored).
+// - Writes 1440px-wide @2x stills to docs/media/, a 1200×630 Open Graph card to public/og-card.png, and a ~20 s
+//   1600×900 walkthrough to tmp/clutchcourt-demo.mp4 (transcoded with ffmpeg when it is on PATH; tmp/ is gitignored).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, expect, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { extractRecentScheduleGames, normalizeScoreboard } from "../src/shared/live.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -127,8 +128,49 @@ async function settle(page: Page): Promise<void> {
   await pause(page, 600);
 }
 
-async function scrollTop(page: Page): Promise<void> {
-  await page.evaluate(() => (globalThis as unknown as { scrollTo(x: number, y: number): void }).scrollTo(0, 0));
+/** Keep the section just below the sticky navigation. */
+async function frame(page: Page, section: Locator, top = 80): Promise<void> {
+  const box = await section.boundingBox();
+  if (!box) throw new Error(`Missing section: ${section}`);
+  await page.evaluate((top) => {
+    const win = globalThis as unknown as { scrollBy(options: { top: number; behavior: string }): void };
+    win.scrollBy({ top, behavior: "smooth" });
+  }, box.y - top);
+  await pause(page, 650);
+}
+
+async function openExplorer(page: Page): Promise<Locator> {
+  await page.goto("/");
+  const flagship = byTestId(page, `game-row-${FLAGSHIP}`);
+  await expect(flagship).toContainText(/NOP 135.*DEN 141.*NOP led by 19/);
+  await settle(page);
+  return flagship;
+}
+
+async function showEvidence(page: Page, video: boolean): Promise<void> {
+  await byTestId(page, "timeline-scroll").waitFor();
+  await expect(
+    page.getByRole("heading", { name: "Deterministic Collapse Findings" }),
+    "Use a bake without scripted diagnoses in dist/",
+  ).toBeVisible();
+  if (video) await pause(page, 2_600);
+  await frame(page, page.locator("#Shots"));
+  const claim = byTestId(page, "claim-card-rim_share_drop");
+  await claim.getByText("Rim pressure dried up", { exact: true }).click();
+  if (video) await pause(page, 1_800);
+  await claim.getByTestId("citation-chip-551").click();
+  await expect(byTestId(page, "active-citation")).toContainText(/#551 · Q4 9:37.*MISS Queen/);
+  await expect(byTestId(page, "selected-shot")).toContainText("#551 · Q4 9:37 · Queen · Missed");
+  await expect(byTestId(page, "shot-marker-551")).toHaveAttribute("aria-pressed", "true");
+  if (video) await pause(page, 2_600);
+}
+
+async function openClutchMap(page: Page): Promise<void> {
+  await page.goto("/shots?scope=team&team=DEN&split=clutch");
+  await byTestId(page, "hexbin-court").waitFor();
+  await expect(byTestId(page, "view-title")).toContainText("DEN");
+  await expect(byTestId(page, "split-clutch")).toHaveAttribute("aria-pressed", "true");
+  await frame(page, byTestId(page, "view-title"));
 }
 
 /** Clicks the busiest visible hex (largest FGA) to pin the inspector card. */
@@ -143,15 +185,32 @@ async function pinBusiestHex(page: Page): Promise<void> {
   }
   if (!testId) throw new Error("no hex bins rendered");
   await byTestId(page, testId).click();
+  await page.mouse.move(0, 0);
+  await expect(byTestId(page, "inspector-mode")).toContainText("Pinned");
+  await expect(byTestId(page, "inspector-fg")).toContainText(`/${bestFga} (`);
 }
 
-/** Activates the first AI finding and its first cited play so the court + timeline highlight the evidence. */
-async function highlightFirstFinding(page: Page): Promise<void> {
-  const claim = page.locator('[data-testid^="claim-card-"]').first();
-  await claim.waitFor();
-  await claim.click();
-  const chip = claim.locator('[data-testid^="citation-chip-"]').first();
-  if (await chip.count()) await chip.click();
+async function openLive(page: Page): Promise<void> {
+  await page.goto(`/live?game=${FLAGSHIP}`);
+  await byTestId(page, "live-collapse-banner").waitFor();
+  await byTestId(page, "live-shot-chart").waitFor();
+  if (!useLiveApi) {
+    await page.addStyleTag({ content: `
+      [data-testid="active-revision-badge"]::before {
+        content: "Archived game sample"; margin-right: 16px; padding: 4px 10px;
+        border: 1px solid #b96b36; border-radius: 999px; color: #ffb475;
+        background: #2d1e15; font: 600 13px/1.3 system-ui;
+      }
+      [data-testid="active-revision-badge"] { align-items: center; }
+    ` });
+  }
+  await settle(page);
+  await frame(page, byTestId(page, "live-inspector"));
+}
+
+async function showQ4(page: Page): Promise<void> {
+  await byTestId(page, "live-split-q4").click();
+  await expect(byTestId(page, "live-shot-chart")).toContainText("· Q4 ·");
 }
 
 // ---------- stills ----------
@@ -172,29 +231,25 @@ async function captureStills(browser: Browser, baseUrl: string): Promise<void> {
     console.log(`  ✓ docs/media/${name}`);
   };
 
-  await page.goto("/");
-  await page.locator('[data-testid^="game-row-"]').first().waitFor();
-  await settle(page);
+  const flagship = await openExplorer(page);
   await shot("collapse-explorer.png");
 
-  await page.goto(`/game/${FLAGSHIP}`);
-  await byTestId(page, "film-room").waitFor();
-  await highlightFirstFinding(page);
+  await flagship.click();
+  await showEvidence(page, false);
   await settle(page);
-  await scrollTop(page);
   await shot("film-room.png");
 
-  await page.goto("/shots?scope=team&team=DEN&split=all");
-  await page.locator('[data-testid^="hex-bin-"]').first().waitFor();
+  await openClutchMap(page);
   await pinBusiestHex(page);
-  await page.mouse.move(0, 0);
   await settle(page);
-  await scrollTop(page);
   await shot("hexbin-explorer.png");
 
-  await page.goto(`/live?game=${FLAGSHIP}`);
-  await byTestId(page, "live-collapse-banner").waitFor();
-  await byTestId(page, "live-shot-chart").waitFor();
+  await openLive(page);
+  await showQ4(page);
+  // Keep the inspector header and end the still in the gap before the player table.
+  const zones = await byTestId(page, "live-zone-breakdown").boundingBox();
+  if (!zones) throw new Error("Missing live zone breakdown");
+  await page.setViewportSize({ width: 1440, height: Math.ceil(zones.y + zones.height) + 6 });
   await settle(page);
   await shot("live-tonight.png");
 
@@ -229,7 +284,6 @@ function ogCardHtml(filmRoomDataUrl: string, hexbinDataUrl: string): string {
   .frame img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
   .film { left: 0; top: 0; width: 520px; height: 325px; border-color: rgba(245,158,11,.55); }
   .hex { left: 140px; top: 210px; width: 440px; height: 275px; border-color: rgba(56,189,248,.55); }
-  .url { position: absolute; right: 40px; bottom: 30px; font: 500 15px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: #71717a; }
 </style></head><body>
   <div class="glow"></div><div class="bar"></div>
   <div class="copy">
@@ -242,7 +296,6 @@ function ogCardHtml(filmRoomDataUrl: string, hexbinDataUrl: string): string {
     <div class="frame film"><img src="${filmRoomDataUrl}" alt=""></div>
     <div class="frame hex"><img src="${hexbinDataUrl}" alt=""></div>
   </div>
-  <div class="url">clutch-court.clutch-court.workers.dev</div>
 </body></html>`;
 }
 
@@ -262,89 +315,50 @@ async function recordDemo(browser: Browser, baseUrl: string): Promise<void> {
   mkdirSync(TMP_DIR, { recursive: true });
   const videoDir = join(TMP_DIR, "showcase-video");
   rmSync(videoDir, { recursive: true, force: true });
-  const size = { width: 1280, height: 720 };
-  const context = await browser.newContext({
-    baseURL: baseUrl,
-    viewport: size,
-    colorScheme: "dark",
-    recordVideo: { dir: videoDir, size },
-  });
+  const size = { width: 1600, height: 900 };
+  const context = await browser.newContext({ baseURL: baseUrl, viewport: size, colorScheme: "dark" });
   await installRoutes(context);
   const page = await context.newPage();
+  const ffmpeg = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0;
+  // Cut between loaded views so navigation and data loading never flash over the charts.
+  const film = join(videoDir, "film.webm");
+  const shots = join(videoDir, "shots.webm");
+  const live = join(videoDir, "live.webm");
+  const start = (path: string) => page.screencast.start({ path, size, quality: 95, fps: 30 });
 
-  // 1. Collapse Explorer (~2.5 s) → flagship DEN vs NOP.
-  await page.goto("/");
-  const flagshipRow = byTestId(page, `game-row-${FLAGSHIP}`);
-  await flagshipRow.waitFor();
+  const flagship = await openExplorer(page);
+  await start(ffmpeg ? film : join(TMP_DIR, "clutchcourt-demo.webm"));
   await pause(page, 1_800);
-  await flagshipRow.hover();
-  await pause(page, 700);
-  await flagshipRow.click();
+  await flagship.hover();
+  await pause(page, 800);
+  await flagship.click();
+  await showEvidence(page, true);
+  if (ffmpeg) await page.screencast.stop();
 
-  // 2. Film Room: AI finding + cited play highlight (~6 s).
-  await byTestId(page, "film-room").waitFor();
-  await pause(page, 1_500);
-  const claims = page.locator('[data-testid^="claim-card-"]');
-  await claims.first().waitFor();
-  await claims.first().click();
-  await pause(page, 1_200);
-  const chips = claims.first().locator('[data-testid^="citation-chip-"]');
-  if (await chips.count()) {
-    await chips.first().click();
-    await pause(page, 1_300);
-  }
-  if ((await claims.count()) > 1) {
-    await claims.nth(1).click();
-    await pause(page, 1_000);
-  }
-  await pause(page, 1_000);
-
-  // 3. Season Shot Explorer: Team DEN + Clutch + pin a hex (~6 s).
-  await byTestId(page, "nav-shot-explorer").click();
-  await page.locator('[data-testid^="hex-bin-"]').first().waitFor();
-  await pause(page, 1_200);
-  await byTestId(page, "scope-team").click();
-  await byTestId(page, "team-select").selectOption("DEN");
-  await pause(page, 1_300);
-  await byTestId(page, "split-clutch").click();
-  await pause(page, 1_200);
+  await openClutchMap(page);
+  if (ffmpeg) await start(shots);
+  await pause(page, 1_600);
   await pinBusiestHex(page);
-  await pause(page, 2_300);
+  await pause(page, 2_800);
+  if (ffmpeg) await page.screencast.stop();
 
-  // 4. Live Tonight: Provisional Inspector for 0022600110 + Q4 split (~5.5 s).
-  await byTestId(page, "nav-live-tonight").click();
-  await byTestId(page, "live-tonight").waitFor();
-  const card = byTestId(page, `live-game-card-${FLAGSHIP}`);
-  if (!useLiveApi && (await card.waitFor({ timeout: 5_000 }).then(() => true, () => false))) {
-    await pause(page, 1_000);
-    await card.click();
-  } else {
-    await pause(page, 800);
-    await page.goto(`${baseUrl}/live?game=${FLAGSHIP}`, { waitUntil: "networkidle" });
-  }
-  await byTestId(page, "live-collapse-banner").waitFor();
-  await pause(page, 1_500);
-  await byTestId(page, "live-split-q4").click();
-  await pause(page, 1_200);
-  await page.mouse.wheel(0, 360);
-  await pause(page, 1_800);
-
-  const video = page.video();
+  await openLive(page);
+  if (ffmpeg) await start(live);
+  await pause(page, 1_600);
+  await showQ4(page);
+  await frame(page, byTestId(page, "live-margin-chart"), 70);
+  await pause(page, 2_800);
+  await page.screencast.stop();
   await context.close();
-  const webm = video ? await video.path() : readdirSync(videoDir).map((f) => join(videoDir, f)).find((f) => f.endsWith(".webm"));
-  if (!webm || !existsSync(webm)) throw new Error("Playwright produced no walkthrough video");
 
-  const ffmpeg = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0 ? "ffmpeg" : null;
   if (!ffmpeg) {
-    const fallback = join(TMP_DIR, "clutchcourt-demo.webm");
-    renameSync(webm, fallback);
-    rmSync(videoDir, { recursive: true, force: true });
-    console.warn(`  ! ffmpeg not on PATH; kept WebM at tmp/clutchcourt-demo.webm`);
+    console.warn("  ! ffmpeg not on PATH; kept WebM at tmp/clutchcourt-demo.webm");
     return;
   }
   const result = spawnSync(
-    ffmpeg,
-    ["-y", "-loglevel", "error", "-i", webm, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", "23", "-an", DEMO_MP4],
+    "ffmpeg",
+    ["-y", "-loglevel", "error", "-i", film, "-i", shots, "-i", live, "-filter_complex", "concat=n=3:v=1:a=0",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", "18", "-an", DEMO_MP4],
     { stdio: "inherit" },
   );
   if (result.status !== 0) throw new Error(`ffmpeg failed with status ${result.status}`);

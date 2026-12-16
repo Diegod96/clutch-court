@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ClutchCourt walkthrough</title>
+    <link rel="canonical" href="https://clutch-court.clutch-court.workers.dev/demo">
+    <meta name="description" content="New Orleans led Denver by 19 entering Q4 and lost 141-135 in overtime. Watch the ClutchCourt walkthrough.">
+    <meta property="og:title" content="ClutchCourt walkthrough">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://clutch-court.clutch-court.workers.dev/demo">
+    <meta property="og:description" content="New Orleans led Denver by 19 entering Q4 and lost 141-135 in overtime.">
+    <meta property="og:image" content="https://clutch-court.clutch-court.workers.dev/og-card.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="ClutchCourt Film Room with New Orleans's shot chart and deterministic findings, and Shot Explorer with Denver's clutch hexbin court.">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="/ball.svg">
+    <style>
+      :root { color-scheme: dark; background: #0c1016; color: #f4f5f7; font: 100%/1.5 system-ui, sans-serif; }
+      body { width: min(68rem, 100% - 2rem); margin: clamp(1rem, 4vh, 3rem) auto; }
+      h1 { margin: 0; font-size: clamp(1.4rem, 4vw, 2rem); line-height: 1.2; letter-spacing: -.035em; }
+      h1 span, a { color: #ff9953; }
+      p { margin: .5rem 0 1rem; color: #c6cfdb; }
+      video, img { width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #09090b; border-radius: .75rem; }
+      video:not([hidden]), img:not([hidden]) { display: block; }
+      ol { margin: 1rem 0 0; padding: 0; color: #c6cfdb; }
+      li { display: grid; grid-template-columns: max-content 1fr; gap: .75rem; }
+      li + li { margin-top: .5rem; }
+      time { color: #ffb454; font-variant-numeric: tabular-nums; font-weight: 600; }
+      nav { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: .75rem 0; }
+      a { text-underline-offset: .2em; }
+      nav a:not([hidden]) { display: inline-flex; align-items: center; min-height: 2.75rem; font-weight: 600; }
+      nav a + a { color: #c6cfdb; }
+      a:hover { color: white; }
+      :focus-visible { outline: 3px solid #65ceff; outline-offset: 4px; }
+      footer { border-top: 1px solid #303948; padding: 1rem 0; font-size: .875rem; color: #abb6c5; }
+      footer a { color: inherit; }
+      footer p { margin: 0 0 .5rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Clutch<span>Court</span> walkthrough</h1>
+      <p>New Orleans led Denver by 19 entering Q4 and lost 141-135 in overtime.</p>
+      <video controls playsinline preload="none" poster="/og-card.png" src="/clutchcourt-demo.mp4"
+        aria-label="ClutchCourt walkthrough video of Collapse Explorer, the NOP at DEN overtime Film Room, Denver’s clutch hex map, and an archived Live Tonight Q4 split"
+        aria-describedby="description"></video>
+      <img hidden src="/og-card.png" alt="">
+      <p role="alert" hidden>The walkthrough video is unavailable. You can open the NOP at DEN Film Room directly.</p>
+      <ol id="description" role="list">
+        <li><time datetime="PT9S">0:09</time> <span>Play #551 in “Rim pressure dried up” is Queen’s missed 10-foot turnaround.</span></li>
+        <li><time datetime="PT13S">0:13</time> <span>Season Shot Explorer pins Denver’s clutch rim hex at 4/5.</span></li>
+        <li><time datetime="PT18S">0:18</time> <span>The archived Live Tonight sample shows New Orleans went 4/16 in Q4.</span></li>
+      </ol>
+      <nav>
+        <a href="/game/0022600110?claim=rim_share_drop&amp;play=551">Open NOP at DEN in Film Room</a>
+        <a href="/clutchcourt-demo.mp4" download>Download walkthrough video (MP4)</a>
+      </nav>
+    </main>
+    <footer>
+      <p>Recorded from an archived season snapshot. Live Tonight uses saved sample data.</p>
+      <a href="https://github.com/sportsdataverse/sportsdataverse-data">SportsDataverse hoopR-nba-stats-data</a>
+      (<a href="https://creativecommons.org/licenses/by/4.0/" rel="license">CC BY 4.0</a>) ·
+      <a href="https://cdn.nba.com/">NBA Live CDN</a> · Not affiliated with the NBA.
+    </footer>
+    <script>
+      const video = document.querySelector("video");
+      const direct = video.src;
+      const error = document.querySelector('[role="alert"]');
+      const poster = document.querySelector("img");
+      function showError(unavailable) {
+        video.hidden = unavailable;
+        poster.hidden = error.hidden = !unavailable;
+      }
+      // A failed direct request can pause the element before the full clip arrives.
+      let playRequested = false;
+      video.addEventListener("play", () => { playRequested = true; });
+      video.addEventListener("pause", () => { if (!video.error) playRequested = false; });
+      video.addEventListener("error", () => {
+        if (!video.error) return;
+        if (video.src === direct) {
+          loadingClip.then(() => {
+            if (video.src === direct && video.error) showError(true);
+          });
+        } else {
+          URL.revokeObjectURL(video.src);
+          video.src = direct;
+          video.load();
+        }
+      });
+      video.addEventListener("loadedmetadata", () => showError(false));
+
+      // Give native seeking the complete clip when the static host ignores Range.
+      // Preserve the current position if early playback started on a non-seekable source.
+      const loadingClip = fetch(direct).then(async response => {
+        const type = response.headers.get("content-type") || "";
+        const missing = response.status === 404 || response.status === 410 || /^text\/html\b/i.test(type);
+        if (!response.ok || missing) {
+          if (missing) document.querySelector("a[download]").hidden = true;
+          if (!video.readyState && video.paused) showError(true);
+          return;
+        }
+        if (!/^video\/mp4\b/i.test(type)) {
+          video.preload = "metadata";
+          return;
+        }
+        const clip = await response.blob();
+        const position = video.currentTime;
+        if (position && video.seekable.length && video.seekable.end(0) >= video.duration) return;
+        const resume = !video.paused || (video.error && playRequested);
+        video.src = URL.createObjectURL(clip);
+        if (position) video.currentTime = position;
+        showError(false);
+        if (resume) video.play().catch(() => {});
+      }).catch(() => { video.preload = "metadata"; });
+    </script>
+  </body>
+</html>

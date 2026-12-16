@@ -4,9 +4,11 @@ ClutchCourt is an NBA 4th-quarter collapse film room, Empirical Bayes hexbin sho
 
 [![Live Demo](https://img.shields.io/badge/demo-live-0f766e)](https://clutch-court.clutch-court.workers.dev) [![CI](https://github.com/Diegod96/clutch-court/actions/workflows/ci.yml/badge.svg)](https://github.com/Diegod96/clutch-court/actions/workflows/ci.yml) [![Nightly Bake](https://github.com/Diegod96/clutch-court/actions/workflows/nightly-bake.yml/badge.svg)](https://github.com/Diegod96/clutch-court/actions/workflows/nightly-bake.yml) [![Data CC BY 4.0](https://img.shields.io/badge/data-CC%20BY%204.0-lightgrey)](https://creativecommons.org/licenses/by/4.0/)
 
-Live links: [Collapse Explorer](https://clutch-court.clutch-court.workers.dev/) | [Flagship Q4 Collapse: DEN vs NOP (OT)](https://clutch-court.clutch-court.workers.dev/game/0022600110) | [Season Shot Explorer (`/shots`)](https://clutch-court.clutch-court.workers.dev/shots?split=clutch) | [Live Tonight (`/live`)](https://clutch-court.clutch-court.workers.dev/live)
+New Orleans led Denver by 19 going into Q4 and lost 141-135 in overtime. [Watch the ClutchCourt walkthrough](https://clutch-court.clutch-court.workers.dev/demo), or open [cited play #551 in Film Room](https://clutch-court.clutch-court.workers.dev/game/0022600110?claim=rim_share_drop&play=551).
 
-![ClutchCourt 4th-Quarter Collapse Film Room](docs/media/film-room.png)
+[![Film Room view with New Orleans's shot chart, deterministic findings, and play #551 highlighted](docs/media/film-room.png)](https://clutch-court.clutch-court.workers.dev/demo)
+
+Live links: [Collapse Explorer](https://clutch-court.clutch-court.workers.dev/) | [Season Shot Explorer (`/shots`)](https://clutch-court.clutch-court.workers.dev/shots?split=clutch) | [Live Tonight (`/live`)](https://clutch-court.clutch-court.workers.dev/live)
 
 ## Architecture
 
@@ -36,15 +38,21 @@ flowchart LR
 | `stats.nba.com` cloud IP blocks and DB costs | Run a nightly GitHub Actions bake over SportsDataverse Parquet that writes immutable, revision-pinned static JSON (`manifest.json` with 1-prior-revision rollback retention) to Cloudflare Workers Static Assets. | Avoids `stats.nba.com` datacenter blocks, keeps runtime DB cost at $0, and prevents deploy-skew reads during rollouts. |
 | Small-sample shot-chart noise | Bin shots into 1.5 ft pointy-top hexbins and apply Empirical Bayes shrinkage (`k = 15` pseudo-attempts) toward shot-mix-weighted league zone priors. | Stops 1-for-1 bins from dominating ΔPPS or ΔeFG% colors while preserving high-volume shooting patterns. |
 | Same-night visibility without bad lineup math | Proxy `cdn.nba.com` through a small edge-cached Cloudflare Worker at `/api/live/*` and run a pure-TS shot-zone classifier (100% parity-tested against DuckDB SQL) for provisional margin, Q4/clutch splits, and closing-5 boxscores. | Gives same-night coverage without guessing stint on/off or official possessions, which wait for the overnight `hoopR` bake. |
-| Fast, deterministic CI and small initial bundle | Run 361 Vitest unit tests and 23 Playwright E2E tests (including 390×844 mobile overflow checks) 100% offline against committed fixtures, and lazy-split `/game/$gameId`, `/shots`, and `/live`. | Keeps CI repeatable without external network flakiness or API keys, and holds the initial JS bundle around 424 kB. |
+| Fast, deterministic CI and small initial bundle | Run 499 Vitest unit tests and 47 Playwright E2E tests (including 390×844 mobile overflow checks) 100% offline against committed fixtures, and lazy-split `/game/$gameId`, `/shots`, and `/live`. | Keeps CI repeatable without external network flakiness or API keys, and holds the initial JS bundle around 430 kB. |
 
 ## Feature gallery
 
-| Collapse Explorer | 4th-Quarter Collapse Film Room |
+The walkthrough video, Collapse Explorer, Film Room, and Shot Explorer use a 329-game archive through Dec 5, 2026. The archived Live Tonight view uses a separately recorded game feed.
+
+| Collapse Explorer | Film Room |
 | --- | --- |
-| ![Collapse Explorer](docs/media/collapse-explorer.png) | ![4th-Quarter Collapse Film Room](docs/media/film-room.png) |
-| **Season Hexbin Shot Explorer** | **Live Tonight Provisional Inspector** |
-| ![Season Hexbin Shot Explorer](docs/media/hexbin-explorer.png) | ![Live Tonight Provisional Inspector](docs/media/live-tonight.png) |
+| ![Collapse Explorer listing 329 games and 20 collapses led by NOP 135 at DEN 141](docs/media/collapse-explorer.png) | ![Film Room showing New Orleans's shot chart beside deterministic findings with play #551 highlighted](docs/media/film-room.png) |
+| 329 games and 20 collapses, led by NOP 135 at DEN 141. | New Orleans's shot chart beside deterministic findings, with play #551 highlighted. |
+
+| Shot Explorer | Live Tonight (archived feed) |
+| --- | --- |
+| ![Shot Explorer with Denver's clutch hexbin court, one pinned hex, and five zones](docs/media/hexbin-explorer.png) | ![Archived Live Tonight view of NOP-DEN with Q4 split, margin chart, and zone breakdown](docs/media/live-tonight.png) |
+| Denver's clutch hexbin court, one pinned hex, and five zones. | NOP-DEN with the Q4 split, margin chart, and zone breakdown. |
 
 ## Stack
 
@@ -64,10 +72,11 @@ pnpm install
 pnpm typecheck && pnpm test
 pnpm build && pnpm test:e2e
 pnpm dev
-pnpm showcase:capture
 ```
 
 Copy `.env.example` to `.env` if you want to run the live nightly bake or deploy to Cloudflare. Offline tests and local fixture development need no API keys.
+
+To capture local fixture media from a clean checkout after `pnpm build`, run `pnpm bake --fixtures --no-ai --out=dist` followed by `pnpm showcase:capture`. The local fixture sample has 4 games. Captures replace `docs/media/*.png` and `public/og-card.png`, and save `tmp/clutchcourt-demo.mp4` without changing the committed public MP4.
 
 ### Optional AI diagnoses
 
