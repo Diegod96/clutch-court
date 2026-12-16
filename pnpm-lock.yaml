@@ -14,6 +14,9 @@ importers:
       '@duckdb/node-api':
         specifier: 2.0.1-r.1
         version: 2.0.1-r.1
+      '@fontsource/barlow-condensed':
+        specifier: 5.3.1
+        version: 5.3.1
       '@langchain/anthropic':
         specifier: ^1.6.7
         version: 1.6.7(@langchain/core@1.5.2(@opentelemetry/api@1.10.0)(openai@7.71.0(undici@7.30.2)(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))
@@ -414,6 +417,9 @@ packages:
 
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
+
+  '@fontsource/barlow-condensed@5.3.1':
+    resolution: {integrity: sha512-SEowCWoitdlMlYn4zSME7DcmpLwU5KFOnoyetqwJ7FowreqvUlBVIF1vD4csKU8zEcRMOlcE8yBmf0nuJKXBrg==}
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -2046,6 +2052,8 @@ snapshots:
       react-dom: 19.3.1(react@19.3.1)
 
   '@floating-ui/utils@0.2.12': {}
+
+  '@fontsource/barlow-condensed@5.3.1': {}
 
   '@img/colour@1.1.0': {}
 

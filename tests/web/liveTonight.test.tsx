@@ -537,16 +537,21 @@ describe("LiveTonightPage (committed fixtures)", () => {
     expect(calls).toContain("/api/live/recent");
   });
 
-  it("shows a tip-off pending card for a scheduled game and for a game_not_started 404", async () => {
+  it("distinguishes a scheduled tip-off from delayed live play-by-play", async () => {
     const { el, calls } = await renderLive("/live?game=0022600120");
     await until(() => byTestId(el, "live-tipoff-pending") !== null, "tip-off card");
     expect(byTestId(el, "live-tipoff-pending")?.textContent).toContain("LAL @ ATL");
+    expect(byTestId(el, "live-tipoff-pending")?.textContent).toContain("Tip-off pending");
     expect(calls).not.toContain("/api/live/game/0022600120");
 
     await click(byTestId(el, "live-game-card-0022600111"));
     await until(() => calls.includes("/api/live/game/0022600111"), "live game fetch");
     await until(() => byTestId(el, "live-tipoff-pending") !== null && byTestId(el, "live-error") === null, "404 tip-off card");
-    expect(byTestId(el, "live-tipoff-pending")?.textContent).toContain("MIN @ LAC");
+    const waiting = byTestId(el, "live-tipoff-pending");
+    expect(waiting?.textContent).toContain("MIN @ LAC");
+    expect(waiting?.textContent).toContain("Waiting for live play-by-play");
+    await click(waiting?.querySelector("button") ?? null);
+    await until(() => calls.filter((url) => url === "/api/live/game/0022600111").length === 2, "manual play-by-play retry");
   });
 
   it("renders a graceful error card with Retry and a link home when /api/live returns 502", async () => {

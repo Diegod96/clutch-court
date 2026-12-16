@@ -70,7 +70,6 @@ interface TimelineModel {
   openMargin: number;
   idxByAction: Map<number, number>;
   focusTeamId: number;
-  focusTricode: string;
   yLo: number;
   yHi: number;
   yTicks: number[];
@@ -95,10 +94,8 @@ function buildModel(bundle: GameBundle): TimelineModel | null {
   if (tlStart === -1) return null;
   const tlEnd = plays.length - 1;
 
-  const cw = bundle.collapseWindow;
-  const focusTeamId = cw.collapseDetected ? cw.loserTeamId : bundle.home.teamId;
+  const focusTeamId = bundle.collapseWindow.loserTeamId;
   const focusIsHome = focusTeamId === bundle.home.teamId;
-  const focusTricode = focusIsHome ? bundle.home.tricode : bundle.away.tricode;
   const marginOf = (home: number, away: number) => (focusIsHome ? home - away : away - home);
 
   const periods: PeriodSpan[] = [];
@@ -193,7 +190,6 @@ function buildModel(bundle: GameBundle): TimelineModel | null {
     openMargin,
     idxByAction,
     focusTeamId,
-    focusTricode,
     yLo,
     yHi,
     yTicks,
@@ -243,6 +239,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   } = props;
   const plays = bundle.plays;
   const cw = bundle.collapseWindow;
+  const focusTricode = cw.loserTeamId === bundle.home.teamId ? bundle.home.tricode : bundle.away.tricode;
   const model = useMemo(() => buildModel(bundle), [bundle]);
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<{ handle: Handle; left: number; width: number } | null>(null);
@@ -266,12 +263,12 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   }, [model, plays, citedActionNumbers]);
 
   const header = (
-    <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-sm font-semibold text-zinc-100" title="Score margin and 5-man stints share one time axis">
-        Q4 Margin · {model?.focusTricode ?? bundle.home.tricode} Stints
-      </h3>
-      <div className="flex items-center gap-1" role="group" aria-label="Window presets">
-        {activePreset === "custom" && <span className="mr-1 text-[11px] text-zinc-500">Custom window</span>}
+    <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-base font-semibold text-zinc-100" title="Score margin and 5-man stints share one time axis">
+        Q4 Margin · {focusTricode} Stints
+      </h2>
+      <div className="segmented flex-wrap" role="group" aria-label="Window presets">
+        {activePreset === "custom" && <span className="w-full px-1 text-xs text-zinc-300 sm:w-auto sm:self-center">Custom window</span>}
         {PRESETS.map(({ preset, label, testId }) => {
           const unavailable = preset === "collapse" && !cw.collapseDetected;
           const on = activePreset === preset;
@@ -284,13 +281,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
               disabled={unavailable}
               hidden={unavailable}
               onClick={() => onApplyPreset(preset)}
-              className={`rounded border px-2 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                on
-                  ? preset === "collapse"
-                    ? "border-amber-400 bg-amber-400/15 text-amber-300"
-                    : "border-sky-400 bg-sky-400/15 text-sky-300"
-                  : "border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-zinc-100"
-              }`}
+              className="segment"
             >
               {label}
             </button>
@@ -302,7 +293,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
 
   if (!model) {
     return (
-      <section className="rounded-lg border border-zinc-800 bg-zinc-900 p-3">
+      <section className="card min-w-0 p-3 sm:p-4">
         {header}
         <p className="py-6 text-center text-xs text-zinc-500">No fourth-quarter plays in this game.</p>
       </section>
@@ -353,6 +344,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   };
 
   const onHandleKeyDown = (handle: Handle) => (e: ReactKeyboardEvent<SVGGElement>) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     e.stopPropagation();
@@ -493,15 +485,15 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   const selectedBar = selectedStintKey === null ? undefined : model.stintBars.find((b) => b.key === selectedStintKey);
 
   return (
-    <section className="rounded-lg border border-zinc-800 bg-zinc-900 p-3">
+    <section className="card min-w-0 p-3 sm:p-4">
       {header}
       <div data-testid="timeline-scroll" className="scrollbar-thin overflow-x-auto">
-        <div className="min-w-[680px] sm:min-w-0">
+        <div className="min-w-[760px] md:min-w-0">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}
           role="group"
-          aria-label={`${model.focusTricode} score margin and lineup stints, fourth quarter and overtime`}
+          aria-label={`${focusTricode} score margin and lineup stints, fourth quarter and overtime`}
           className="block h-auto w-full select-none"
         >
           <defs>
@@ -616,7 +608,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
             </text>
             {model.stintBars.length === 0 && (
               <text x={L + 4} y={GANTT_TOP + 11} className="fill-zinc-500 text-[10px]">
-                No lineup stints baked for {model.focusTricode} in Q4/OT
+                No lineup stints baked for {focusTricode} in Q4/OT
               </text>
             )}
             {model.stintBars.map((bar) => {
@@ -640,6 +632,8 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
                     : s.stintPlusMinus < 0
                       ? "stroke-amber-400/70"
                       : "stroke-zinc-500";
+              const shortLabel = quarantined ? "⚠" : formatSigned(s.stintPlusMinus);
+              const label = bar.width >= bar.label.length * 5.5 + 6 ? bar.label : bar.width >= 24 ? shortLabel : "";
               return (
                 <g
                   key={bar.key}
@@ -650,7 +644,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
                   data-stint-key={bar.key}
                   data-testid={quarantined ? "quarantined-stint" : "stint-bar"}
                   data-quarantined={quarantined ? "true" : undefined}
-                  className="cursor-pointer outline-none"
+                  className="cursor-pointer focus-visible:outline-sky-300"
                   onClick={() => onSelectStint(bar.key)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -677,7 +671,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
                     className={`text-[10px] font-medium ${quarantined ? "fill-rose-300" : "fill-zinc-100"}`}
                     pointerEvents="none"
                   >
-                    {bar.label}
+                    {label}
                   </text>
                 </g>
               );
@@ -715,15 +709,15 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
         </svg>
         </div>
       </div>
-      <p aria-hidden="true" className="mt-1 text-right text-[10px] text-zinc-500 sm:hidden">
+      <p aria-hidden="true" className="mt-1 text-right text-xs text-zinc-300 md:hidden">
         Swipe timeline →
       </p>
 
-      <div data-testid="stint-detail" className="mt-1.5 min-h-5 text-[11px] text-zinc-400">
+      <div data-testid="stint-detail" className="mt-2 min-h-5 text-xs text-zinc-300">
         {selectedBar ? (
           <StintDetail bar={selectedBar} playerNames={model.playerNames} onClose={() => onSelectStint(null)} />
         ) : (
-          <span className="text-zinc-500">Click a stint bar for lineup, possessions and on/off.</span>
+          <span className="text-zinc-500">Drag the blue handles to change the window. Select a lineup bar to see who played.</span>
         )}
       </div>
     </section>

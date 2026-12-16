@@ -103,10 +103,10 @@ export function ShotDietSlope(props: ShotDietSlopeProps): JSX.Element {
   );
 
   return (
-    <section className="rounded-lg border border-zinc-800 bg-zinc-900 p-3">
-      <header className="mb-1 flex items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold text-zinc-100">Shot Diet · share of FGA</h3>
-        <span className="text-[10px] text-zinc-500">Q1–Q3 → {activeWindowLabel}</span>
+    <section className="card p-3 sm:p-4">
+      <header className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-base font-semibold text-zinc-100">Shot Diet · share of FGA</h2>
+        <span className="text-xs text-zinc-400">Q1–Q3 → {activeWindowLabel}</span>
       </header>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Shot diet slope chart, Q1–Q3 versus ${activeWindowLabel}`} className="block h-auto w-full">
         {[X_LEFT, X_RIGHT].map((x) => (
@@ -117,7 +117,7 @@ export function ShotDietSlope(props: ShotDietSlopeProps): JSX.Element {
           const b = winSummary.zones[zone].share;
           const on = emph.has(zone);
           const dim = emph.size > 0 && !on;
-          const opacity = dim ? 0.25 : 1;
+          const opacity = dim ? 0.72 : 1;
           const ly = leftY.get(zone) ?? BOTTOM;
           const ry = rightY.get(zone) ?? BOTTOM;
           return (
@@ -147,7 +147,7 @@ export function ShotDietSlope(props: ShotDietSlopeProps): JSX.Element {
       {(q1Small || winSmall) && (
         <p data-testid="slope-small-sample-note" className="mt-1 text-[11px] text-amber-400/90">
           Counts only (&lt; {SMALL_SAMPLE_FGA} FGA) in {q1Small && winSmall ? "both columns" : q1Small ? "the Q1–Q3 column" : "the active window column"}{" "}
-          — FGM/FGA shown instead of share.
+         . Showing makes and attempts.
         </p>
       )}
     </section>

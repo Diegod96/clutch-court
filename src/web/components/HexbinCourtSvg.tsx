@@ -17,6 +17,7 @@ import {
 } from "../../shared/hexbin.js";
 import type { ShotExplorerMetric } from "../../shared/schemas.js";
 import { formatPct, formatSigned } from "../data/templates.js";
+import { moveChartFocus } from "./moveChartFocus.js";
 import { CourtLines, HOOP_X, HOOP_Y } from "./HalfCourtSvg.js";
 
 /** Shrunk ΔPPS stops: Cold Sky → Blue → Neutral Zinc-600 → Amber → Hot Orange (colorblind-safe on a dark canvas). */
@@ -77,7 +78,10 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
   const selected = visible.find((v) => v.key === selectedKey);
   const hovered = visible.find((v) => v.key === hoveredKey && v.key !== selectedKey);
 
-  const toggle = (key: string) => onSelect(key === selectedKey ? null : key);
+  const toggle = (key: string) => {
+    if (key === selectedKey) onHover(null);
+    onSelect(key === selectedKey ? null : key);
+  };
   const onKeyDown = (event: KeyboardEvent<SVGElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -102,11 +106,11 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
         viewBox="0 0 500 470"
         role="group"
         aria-label={label}
-        className="mx-auto block h-auto w-full rounded-lg bg-zinc-900"
+        className="mx-auto block h-auto max-h-[32rem] w-full rounded-lg bg-zinc-950"
         onKeyDown={onKeyDown}
         onMouseLeave={() => onHover(null)}
       >
-        <rect x={0} y={0} width={500} height={470} className="fill-zinc-900" />
+        <rect x={0} y={0} width={500} height={470} className="fill-zinc-950" />
         <g data-testid="hex-layer">
           {visible.map(({ bin, key, x, y, d, evaluation }) => {
             const isSelected = key === selectedKey;
@@ -118,7 +122,7 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
                 fill={hexDeltaColor(evaluation.shrunkDeltaPps)}
                 stroke={isSelected ? SELECTED : GUTTER}
                 strokeWidth={isSelected ? 2.5 : 1.2}
-                tabIndex={0}
+                tabIndex={key === (selected?.key ?? visible[0]?.key) ? 0 : -1}
                 role="button"
                 aria-pressed={isSelected}
                 aria-label={`Hex ${bin.q},${bin.r}: ${bin.fgm} of ${bin.fga} (${formatPct(evaluation.rawFgPct)}), ${metricText(metric, evaluation.shrunkDeltaPps)} vs league`}
@@ -133,7 +137,7 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
                     toggle(key);
-                  }
+                  } else moveChartFocus(event);
                 }}
               />
             );
@@ -153,9 +157,9 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
       </svg>
 
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[11px] text-zinc-400">
-        <div className="flex items-center gap-2" data-testid="hex-color-legend">
+        <div className="flex flex-wrap items-center gap-2" data-testid="hex-color-legend">
           <span className="font-mono tabular-nums">{legendLabels.lo}</span>
-          <span className="h-2 w-28 rounded-full" style={{ backgroundImage: gradient }} aria-hidden="true" />
+          <span className="h-2 w-20 rounded-full sm:w-28" style={{ backgroundImage: gradient }} aria-hidden="true" />
           <span className="font-mono tabular-nums">{legendLabels.hi}</span>
           <span className="rounded border border-zinc-700 px-1.5 py-0.5 font-mono text-zinc-300">EB k={EB_PRIOR_STRENGTH}</span>
         </div>

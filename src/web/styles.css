@@ -1,6 +1,44 @@
 @import "tailwindcss";
 
+@import "@fontsource/barlow-condensed/latin-700.css";
+
+@theme {
+  --font-display: "Barlow Condensed", Impact, sans-serif;
+  --color-zinc-950: #0c1016;
+  --color-zinc-900: #151b24;
+  --color-zinc-800: #29313d;
+  --color-zinc-700: #414d5d;
+  --color-zinc-500: #95a2b5;
+  --color-zinc-400: #acb9ca;
+  --color-zinc-300: #ccd5e1;
+  --color-amber-500: #ff7629;
+  --color-amber-400: #ff924e;
+  --color-amber-300: #ffab73;
+  --color-amber-200: #ffbc8c;
+}
+
 @layer base {
+  html {
+    scroll-padding-top: 6.5rem;
+  }
+  @media (min-width: 64rem) {
+    html { scroll-padding-top: 5rem; }
+  }
+  :where(a, button, input, select, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-sky-300);
+    outline-offset: 3px;
+  }
+  button:enabled, select, summary {
+    cursor: pointer;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+
   :root {
     color-scheme: dark;
   }
@@ -34,5 +72,23 @@
 @utility card {
   border-radius: var(--radius-xl);
   border: 1px solid var(--color-zinc-800);
-  background-color: color-mix(in oklab, var(--color-zinc-900) 60%, transparent);
+  background-color: var(--color-zinc-900);
+}
+
+@layer components {
+  .page-title {
+    @apply font-display text-4xl leading-none font-bold uppercase sm:text-5xl;
+  }
+  .stat-label {
+    @apply text-[11px] font-semibold tracking-wider text-zinc-400 uppercase;
+  }
+  .segmented {
+    @apply flex items-stretch gap-0.5 rounded-lg border border-zinc-700 bg-zinc-950 p-0.5;
+  }
+  .segment {
+    @apply min-h-10 flex-auto rounded-md px-2 text-xs font-semibold text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white sm:min-h-9 sm:px-3 sm:text-[13px];
+  }
+  .segment[aria-pressed="true"] {
+    @apply bg-amber-400 text-zinc-950;
+  }
 }

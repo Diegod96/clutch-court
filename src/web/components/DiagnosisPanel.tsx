@@ -3,7 +3,7 @@ import type { JSX } from "react";
 import { SCRIPTED_DIAGNOSIS_MODELS } from "../../shared/diagnosisProvenance.js";
 import type { FindingId, GameBundle, Provider, PublishedClaim } from "../../shared/schemas.js";
 import type { getDiagnosisView } from "../data/diagnosis.js";
-import { getCollapseScopeLabel, getFallbackReasonLabel, renderClaimFromDossier } from "../data/templates.js";
+import { formatClock, formatPeriodLabel, getCollapseScopeLabel, getFallbackReasonLabel, renderClaimFromDossier } from "../data/templates.js";
 
 export interface DiagnosisPanelProps {
   bundle: GameBundle;
@@ -47,6 +47,7 @@ interface ClaimListProps {
 
 function ClaimList(props: ClaimListProps): JSX.Element {
   const { bundle, claims, showTemplateBadges, activeClaim, activePlayActionNumber, onSelectClaim, onSelectCitation } = props;
+  const play = bundle.plays.find((p) => p.actionNumber === activePlayActionNumber);
   return (
     <ol className="flex flex-col gap-2">
       {claims.map((claim, i) => {
@@ -71,7 +72,7 @@ function ClaimList(props: ClaimListProps): JSX.Element {
               isActive ? "border-amber-400 bg-amber-500/5" : "border-zinc-800 bg-zinc-950 hover:border-zinc-600"
             }`}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
                   isActive ? "bg-amber-400 text-zinc-950" : "bg-zinc-800 text-zinc-300"
@@ -81,7 +82,7 @@ function ClaimList(props: ClaimListProps): JSX.Element {
               </span>
               <span className="text-sm font-semibold text-zinc-100">{rendered.title}</span>
               {showTemplateBadges && (
-                <span className="ml-auto rounded border border-zinc-700 px-1.5 text-[10px] uppercase tracking-wide text-zinc-400">
+                <span className="ml-auto rounded border border-zinc-700 px-1.5 text-[11px] uppercase tracking-wide text-zinc-400">
                   {rendered.templateBadge}
                 </span>
               )}
@@ -95,7 +96,8 @@ function ClaimList(props: ClaimListProps): JSX.Element {
               </span>
               <span className="font-mono text-xs text-zinc-200">{rendered.metricBadge}</span>
               <span className="text-[10px] text-zinc-500">{rendered.scopeLabel}</span>
-              <span className="ml-auto flex flex-wrap gap-1">
+              <span className="flex w-full flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs text-zinc-300">Cited plays</span>
                 {rendered.exampleActionNumbers.map((an) => {
                   const on = an === activePlayActionNumber && isActive;
                   return (
@@ -104,12 +106,14 @@ function ClaimList(props: ClaimListProps): JSX.Element {
                       type="button"
                       data-testid={`citation-chip-${an}`}
                       title="Evidence play"
+                      aria-label={`Show cited play #${an}`}
+                      aria-pressed={on}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectCitation(claim.findingId, an);
                       }}
                       onKeyDown={(e) => e.stopPropagation()}
-                      className={`rounded border px-1.5 font-mono text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                      className={`min-h-10 rounded-md border px-2 font-mono text-xs transition-colors sm:min-h-8 focus-visible:outline-2 focus-visible:outline-sky-400 ${
                         on
                           ? "border-amber-400 bg-amber-400 text-zinc-950"
                           : "border-amber-500/50 text-amber-400 hover:bg-amber-500/10"
@@ -121,7 +125,13 @@ function ClaimList(props: ClaimListProps): JSX.Element {
                 })}
               </span>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">{rendered.prose}</p>
+            <p className="mt-2 text-[13px] leading-relaxed text-zinc-300">{rendered.prose}</p>
+            {isActive && play && rendered.exampleActionNumbers.includes(play.actionNumber) && (
+              <p data-testid="active-citation" aria-live="polite" className="mt-2 border-t border-zinc-700 pt-2 text-[13px]">
+                <b className="text-amber-300">#{play.actionNumber} · {formatPeriodLabel(play.period)} {formatClock(play.secondsRemaining)}</b>{" "}
+                {play.description}
+              </p>
+            )}
           </li>
         );
       })}
@@ -148,7 +158,7 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
   const claimListProps = { bundle, activeClaim, activePlayActionNumber, onSelectClaim, onSelectCitation };
 
   return (
-    <section className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-900 p-3">
+    <section className="card flex flex-col gap-2 p-3 sm:p-4">
       <Tabs.Root
         value={activeDiagnosis?.provider ?? ""}
         onValueChange={(value) => {
@@ -157,16 +167,16 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
         }}
       >
         <header className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-zinc-100">
+          <h2 className="text-base font-semibold text-zinc-100">
             {activeDiagnosis ? "Collapse Diagnosis" : "Deterministic Collapse Findings"}
-          </h3>
+          </h2>
           {showTabs && (
             <Tabs.List aria-label="Diagnosis provider" className="flex rounded-md border border-zinc-700 bg-zinc-950 p-0.5">
               {diagnoses.map(({ provider }) => (
                 <Tabs.Tab
                   key={provider}
                   value={provider}
-                  className="rounded px-2.5 py-0.5 text-xs font-medium text-zinc-400 outline-none hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-sky-400 data-[active]:bg-zinc-800 data-[active]:text-zinc-100 aria-selected:bg-zinc-800 aria-selected:text-zinc-100"
+                  className="min-h-10 rounded px-3 text-sm font-medium text-zinc-400 sm:min-h-8 outline-none hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-sky-400 data-[active]:bg-zinc-800 data-[active]:text-zinc-100 aria-selected:bg-zinc-800 aria-selected:text-zinc-100"
                 >
                   {PROVIDER_LABELS[provider]}
                 </Tabs.Tab>
@@ -200,11 +210,11 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
 
         {brushDiffersFromScope && (
           <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-zinc-700 bg-zinc-800/60 px-2.5 py-1.5 text-xs text-zinc-300">
-            <span>Active brush differs from diagnosis scope</span>
+            <span>The chart and findings cover different time windows.</span>
             <button
               type="button"
               onClick={onResetToScope}
-              className="rounded border border-zinc-600 px-2 py-0.5 text-[11px] text-zinc-100 hover:border-sky-400 hover:text-sky-300 focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="min-h-10 rounded border border-zinc-600 px-2 text-xs text-zinc-100 hover:border-sky-400 hover:text-sky-300 focus-visible:outline-2 focus-visible:outline-sky-400"
             >
               Reset to scope
             </button>

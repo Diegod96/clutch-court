@@ -44,7 +44,7 @@ function ActiveRevisionBadge() {
   return (
     <span
       data-testid="active-revision-badge"
-      className="hidden shrink-0 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[11px] text-zinc-300 sm:inline-flex"
+      className="hidden font-mono text-xs text-zinc-500 sm:inline-flex"
       title="Active data revision"
     >
       {revision ? `rev ${revision}` : "rev —"}
@@ -53,17 +53,17 @@ function ActiveRevisionBadge() {
 }
 
 const navLink = (active: boolean) =>
-  `whitespace-nowrap rounded-md px-2 py-1 text-xs sm:px-2.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
-    active ? "bg-amber-400/15 text-amber-200 ring-1 ring-amber-400/50" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+  `flex min-h-11 items-center justify-center whitespace-nowrap border-b-2 text-xs font-semibold transition-colors min-[365px]:text-sm sm:px-4 lg:min-h-16 ${
+    active ? "border-amber-400 text-amber-300" : "border-transparent text-zinc-400 hover:text-white"
   }`;
 
 function PrimaryNav() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const onShots = pathname === "/shots" || pathname.startsWith("/shots/");
   const onFilmRoom = pathname === "/" || pathname.startsWith("/game/");
-  const onLive = pathname === "/live";
+  const onLive = pathname === "/live" || pathname === "/live/";
   return (
-    <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
+    <nav aria-label="Primary" className="order-last col-span-full flex items-center justify-between sm:justify-start sm:gap-4 lg:order-none lg:col-span-1 lg:gap-1">
       <Link
         to="/"
         data-testid="nav-film-room"
@@ -111,15 +111,17 @@ function RoutePending() {
 function RootLayout() {
   return (
     <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100">
-      <header className="sticky top-0 z-20 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-2 px-4 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-4">
-            <Link to="/" className="text-base font-semibold tracking-tight text-zinc-50 hover:text-amber-300 sm:text-lg">
-              ClutchCourt
-            </Link>
-            <PrimaryNav />
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
+      <a href="#main" className="sr-only focus:fixed focus:top-2 focus:left-2 focus:z-30 focus:not-sr-only focus:rounded focus:bg-white focus:p-3 focus:text-zinc-950">
+        Skip to content
+      </a>
+      <header className="sticky top-0 z-20 border-b border-zinc-800 bg-zinc-950/95 backdrop-blur">
+        <div className="mx-auto grid w-full max-w-7xl grid-cols-[1fr_auto] items-center gap-x-6 px-3 sm:px-6 lg:grid-cols-[auto_1fr_auto]">
+          <Link to="/" aria-label="ClutchCourt" className="flex min-h-11 w-fit items-center gap-2 font-display text-2xl leading-none font-bold uppercase lg:text-[28px]">
+            <img src="/ball.svg" width="32" height="32" alt="" className="size-7 lg:size-8" />
+            <span>Clutch<span className="text-amber-400">Court</span></span>
+          </Link>
+          <PrimaryNav />
+          <div className="flex items-center gap-4">
             <ActiveRevisionBadge />
             <a
               href={REPO_URL}
@@ -127,14 +129,14 @@ function RootLayout() {
               rel="noopener noreferrer"
               data-testid="header-github-link"
               aria-label="ClutchCourt source code on GitHub (opens in a new tab)"
-              className="whitespace-nowrap rounded-md border border-zinc-800 px-2 py-1 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-600 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="flex min-h-11 items-center gap-1 text-xs font-medium text-zinc-400 hover:text-white"
             >
               GitHub ↗
             </a>
           </div>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6">
+      <main id="main" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-3 py-4 outline-none sm:px-6 sm:py-7">
         <Outlet />
       </main>
       <footer className="border-t border-zinc-800/80 px-4 py-4 text-center text-xs leading-relaxed text-zinc-500 sm:px-6">
@@ -156,7 +158,7 @@ function RootLayout() {
         <a href={LIVE_CDN_URL} target="_blank" rel="noopener noreferrer" data-testid="footer-live-cdn-link" className={footerLink}>
           NBA Live CDN
         </a>{" "}
-        (provisional) · 0 stats.nba.com calls ·{" "}
+        (provisional) ·{" "}
         <a
           href={REPO_URL}
           target="_blank"
