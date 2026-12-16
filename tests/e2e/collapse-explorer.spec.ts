@@ -110,6 +110,7 @@ for (const width of [320, 375]) {
     const sort = page.getByLabel("Sort games");
     for (const field of [page.getByRole("combobox", { name: "Team" }), start, end, sort]) {
       await expect(field).toHaveCSS("font-size", "16px");
+      expect((await field.boundingBox())?.height, field.toString()).toBeGreaterThanOrEqual(44);
     }
     for (const order of ["lead", "recent"]) {
       if (order === "recent") {
@@ -145,7 +146,7 @@ test.describe("390px touch layout", () => {
     const start = page.getByLabel("Start date");
     const end = page.getByLabel("End date");
     const reset = page.getByRole("button", { name: "Reset filters" });
-    for (const control of [team, start, end, reset]) {
+    for (const control of [team, start, end, reset, page.getByLabel("Sort games")]) {
       await expect(control).toBeInViewport();
       const bounds = await control.boundingBox();
       expect(bounds?.height).toBeGreaterThanOrEqual(44);

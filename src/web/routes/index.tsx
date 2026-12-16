@@ -227,7 +227,7 @@ export function CollapseExplorerPage() {
         </div>
         <label className="grid min-w-0 gap-1 stat-label">
           Team
-          <select className={fieldControl} value={team ?? ""} onChange={(e) => updateFilters({ team: e.target.value || undefined })}>
+          <select className={`${fieldControl} max-sm:h-11`} value={team ?? ""} onChange={(e) => updateFilters({ team: e.target.value || undefined })}>
             <option value="">All teams</option>
             {team && !teams.includes(team) && <option value={team}>{team} (unavailable)</option>}
             {teams.map((code) => <option key={code} value={code}>{code}</option>)}
@@ -277,7 +277,7 @@ export function CollapseExplorerPage() {
             aria-label="Sort games"
             value={sort ?? "lead"}
             onChange={(e) => updateFilters({ sort: e.target.value === "recent" ? "recent" : undefined })}
-            className="min-h-11 rounded-md bg-zinc-950 px-1 text-base font-semibold sm:min-h-9 sm:text-sm"
+            className="max-sm:h-11 rounded-md bg-zinc-950 px-1 text-base font-semibold sm:min-h-9 sm:text-sm"
           >
             <option value="lead">Biggest Q4 lead</option>
             <option value="recent">Newest first</option>
