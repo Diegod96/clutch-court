@@ -70,7 +70,6 @@ interface TimelineModel {
   openMargin: number;
   idxByAction: Map<number, number>;
   focusTeamId: number;
-  focusTricode: string;
   yLo: number;
   yHi: number;
   yTicks: number[];
@@ -95,10 +94,8 @@ function buildModel(bundle: GameBundle): TimelineModel | null {
   if (tlStart === -1) return null;
   const tlEnd = plays.length - 1;
 
-  const cw = bundle.collapseWindow;
-  const focusTeamId = cw.collapseDetected ? cw.loserTeamId : bundle.home.teamId;
+  const focusTeamId = bundle.collapseWindow.loserTeamId;
   const focusIsHome = focusTeamId === bundle.home.teamId;
-  const focusTricode = focusIsHome ? bundle.home.tricode : bundle.away.tricode;
   const marginOf = (home: number, away: number) => (focusIsHome ? home - away : away - home);
 
   const periods: PeriodSpan[] = [];
@@ -193,7 +190,6 @@ function buildModel(bundle: GameBundle): TimelineModel | null {
     openMargin,
     idxByAction,
     focusTeamId,
-    focusTricode,
     yLo,
     yHi,
     yTicks,
@@ -243,6 +239,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   } = props;
   const plays = bundle.plays;
   const cw = bundle.collapseWindow;
+  const focusTricode = cw.loserTeamId === bundle.home.teamId ? bundle.home.tricode : bundle.away.tricode;
   const model = useMemo(() => buildModel(bundle), [bundle]);
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<{ handle: Handle; left: number; width: number } | null>(null);
@@ -268,7 +265,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   const header = (
     <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-base font-semibold text-zinc-100" title="Score margin and 5-man stints share one time axis">
-        Q4 Margin · {model?.focusTricode ?? bundle.home.tricode} Stints
+        Q4 Margin · {focusTricode} Stints
       </h2>
       <div className="segmented flex-wrap" role="group" aria-label="Window presets">
         {activePreset === "custom" && <span className="w-full px-1 text-xs text-zinc-300 sm:w-auto sm:self-center">Custom window</span>}
@@ -496,7 +493,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}
           role="group"
-          aria-label={`${model.focusTricode} score margin and lineup stints, fourth quarter and overtime`}
+          aria-label={`${focusTricode} score margin and lineup stints, fourth quarter and overtime`}
           className="block h-auto w-full select-none"
         >
           <defs>
@@ -611,7 +608,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
             </text>
             {model.stintBars.length === 0 && (
               <text x={L + 4} y={GANTT_TOP + 11} className="fill-zinc-500 text-[10px]">
-                No lineup stints baked for {model.focusTricode} in Q4/OT
+                No lineup stints baked for {focusTricode} in Q4/OT
               </text>
             )}
             {model.stintBars.map((bar) => {

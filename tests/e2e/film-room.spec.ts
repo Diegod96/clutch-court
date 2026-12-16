@@ -27,8 +27,8 @@ const test = base.extend<{ pageErrors: string[] }>({
 const DEN_NOP = "0022600110";
 const INDEX_GAME_IDS = ["0022600110", "0022600335", "0022600181", "0022600203"] as const;
 
-async function useFilmRoomBundle(page: Page, transform: (bundle: GameBundle) => GameBundle): Promise<void> {
-  const path = `/revisions/${REVISION}/games/${DEN_NOP}.json`;
+async function useFilmRoomBundle(page: Page, transform: (bundle: GameBundle) => GameBundle, gameId = DEN_NOP): Promise<void> {
+  const path = `/revisions/${REVISION}/games/${gameId}.json`;
   const bundle = GameBundleSchema.parse(JSON.parse(readFileSync(new URL(`../../public${path}`, import.meta.url), "utf8")));
   const response = GameBundleSchema.parse(transform(bundle));
   await page.route(`**${path}`, (route) => route.fulfill({ json: response }));
@@ -518,6 +518,43 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
   });
 });
 
+test("a non-collapse follows the away loser across the timeline, shots and season link", async ({ page }) => {
+  const gameId = "0022600181";
+  await page.setViewportSize({ width: 320, height: 720 });
+  // Mirror the venue while keeping HOU's players, shots, stints and signed margins together.
+  await useFilmRoomBundle(page, (bundle) => ({
+    ...bundle,
+    home: bundle.away,
+    away: bundle.home,
+    finalScoreHome: bundle.finalScoreAway,
+    finalScoreAway: bundle.finalScoreHome,
+    plays: bundle.plays.map((play) => ({
+      ...play,
+      location: play.location === "h" ? "v" : play.location === "v" ? "h" : null,
+      preScoreHome: play.preScoreAway,
+      preScoreAway: play.preScoreHome,
+      postScoreHome: play.postScoreAway,
+      postScoreAway: play.postScoreHome,
+    })),
+  }), gameId);
+  await page.goto(`/game/${gameId}`);
+  await expect(page.getByTestId("matchup-pill")).toHaveText("HOU 107 @ MIN 117 (FINAL)");
+  await expect(page.getByText("No collapse · HOU led by 3 in Q4")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Q4 Margin · HOU Stints" })).toBeVisible();
+  await expect(page.getByTestId("peak-marker")).toContainText("Peak +3");
+  await expect(page.getByRole("heading", { name: "HOU shot chart · 16 FGA" })).toBeVisible();
+  const diet = page.getByRole("img", { name: /Shot diet slope chart/ });
+  await expect(diet).toContainText("Q1–Q3 · 66 FGA");
+  await expect(diet).toContainText("Window · 16 FGA");
+  const link = page.getByRole("link", { name: /Explore HOU fourth-quarter shots/ });
+  await expect(link).toHaveCSS("text-align", "center");
+  await expect(link).not.toHaveCSS("padding-left", "0px");
+  await expect(link).not.toHaveCSS("padding-top", "0px");
+  await link.click();
+  await expect(page.getByTestId("team-select")).toHaveValue("HOU");
+  await expect(page.getByTestId("split-q4")).toHaveAttribute("aria-pressed", "true");
+});
+
 test("a keyboard-selected shot updates the shared play and links to that team's Q4 profile", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", {
@@ -553,7 +590,17 @@ test("keeps keyboard focus on the current play when browsing the play list", asy
   await openFilmRoom(page);
   const list = page.getByTestId("play-list");
   await expect(list.locator('[tabindex="0"]')).toHaveCount(1);
-  await page.getByTestId("play-row-534").focus();
+  const current = page.getByTestId("play-row-534");
+  await current.focus();
+  for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
+    await current.dispatchEvent("keydown", { key: "ArrowDown", [modifier]: true });
+    await expect(current).toBeFocused();
+    await expect(current).toHaveAttribute("aria-selected", "true");
+  }
+  await current.evaluate((row) => row.addEventListener("keydown", (event: { preventDefault(): void }) => event.preventDefault(), { once: true }));
+  await page.keyboard.press("ArrowUp");
+  await expect(current).toBeFocused();
+  await expect(current).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("ArrowDown");
   await expect(page.getByTestId("play-row-535")).toBeFocused();
   await page.keyboard.press("k");

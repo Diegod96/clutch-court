@@ -276,7 +276,7 @@ function FilmRoom({
   );
   const diagnosisScope: IdxRange = presets.collapse ?? defaultRange;
 
-  const focusTeamId = bundle.collapseWindow.collapseDetected ? bundle.collapseWindow.loserTeamId : bundle.home.teamId;
+  const focusTeamId = bundle.collapseWindow.loserTeamId;
   const focusTricode = focusTeamId === bundle.home.teamId ? bundle.home.tricode : bundle.away.tricode;
 
   const windowPlays = useMemo(
@@ -464,7 +464,7 @@ function FilmRoom({
             <Link
               to="/shots"
               search={{ scope: "team", team: focusTricode, split: "q4", metric: "pps" }}
-              className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-700 text-sm font-semibold text-amber-300 hover:bg-zinc-800"
+              className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-700 px-3 py-2 text-center text-sm font-semibold text-amber-300 hover:bg-zinc-800"
             >
               Explore {focusTricode} fourth-quarter shots this season →
             </Link>

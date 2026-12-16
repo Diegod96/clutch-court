@@ -911,9 +911,9 @@ function PlayersTable({ team, final }: { team: LiveTeam; final: boolean }) {
               <tr
                 key={p.personId}
                 data-testid={`live-player-${p.personId}`}
-                className={`border-t border-zinc-800/70 ${p.oncourt ? "bg-amber-400/5" : ""}`}
+                className={`border-t border-zinc-800/70 ${p.oncourt ? "bg-[color-mix(in_srgb,var(--color-amber-400)_5%,var(--color-zinc-900))]" : "bg-zinc-900"}`}
               >
-                <td className="sticky left-0 bg-zinc-900 px-1.5 py-2 text-zinc-200 max-sm:max-w-28 sm:whitespace-nowrap">
+                <td className="sticky left-0 bg-inherit px-1.5 py-2 text-zinc-200 max-sm:max-w-28 sm:whitespace-nowrap">
                   {p.nameI || p.name}
                   {p.oncourt && (
                     <span

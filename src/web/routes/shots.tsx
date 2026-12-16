@@ -197,6 +197,7 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
   const [teams, setTeams] = useState<TeamsState>({ status: "idle" });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const viewTitleRef = useRef<HTMLHeadingElement>(null);
 
   const { split, metric } = search;
   const minFga = search.minFga ?? 1;
@@ -318,7 +319,12 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
       {selection.kind !== "unknown_team" && selection.kind !== "unknown_player" && (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-2xl font-bold text-zinc-100" data-testid="view-title">
+            <h2
+              ref={viewTitleRef}
+              tabIndex={-1}
+              className="font-display text-2xl font-bold text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+              data-testid="view-title"
+            >
               {viewTitle}
             </h2>
             <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300">
@@ -359,7 +365,10 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
                           <button
                             type="button"
                             className="min-h-11 font-semibold text-amber-300 hover:underline"
-                            onClick={() => update({ minFga: undefined })}
+                            onClick={() => {
+                              update({ minFga: undefined });
+                              viewTitleRef.current?.focus();
+                            }}
                           >
                             Show all hexes
                           </button>
@@ -385,7 +394,11 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
                     <HexInspector
                       bin={inspected}
                       pinned={inspected !== null && inspectedKey === selectedKey}
-                      onClear={() => { setSelectedKey(null); setHoveredKey(null); }}
+                      onClear={() => {
+                        setSelectedKey(null);
+                        setHoveredKey(null);
+                        viewTitleRef.current?.focus();
+                      }}
                     />
                   )}
                   <ZoneBreakdown view={view} baselines={baselines} />
@@ -589,6 +602,7 @@ function Controls({
                     aria-selected={active}
                     tabIndex={p === tabPlayer ? 0 : -1}
                     onKeyDown={(event) => {
+                      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
                       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                       event.preventDefault();
                       const button = event.currentTarget;
