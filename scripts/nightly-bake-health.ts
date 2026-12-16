@@ -1,5 +1,6 @@
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { GameIdSchema, GameIndexSchema, ManifestSchema } from "../src/shared/schemas.js";
@@ -86,12 +87,14 @@ export async function checkNightlyHealth({
   graceDaysInput,
   now = new Date(),
   fetcher = fetch,
+  delay = setTimeout,
 }: {
   distDir?: string;
   siteUrl?: string;
   graceDaysInput?: string;
   now?: Date;
   fetcher?: typeof fetch;
+  delay?: (ms: number) => Promise<void>;
 } = {}) {
   const warnings: string[] = [];
   const configuredGrace = graceDaysInput?.trim();
@@ -111,9 +114,20 @@ export async function checkNightlyHealth({
     return response.json();
   };
   const dist = await readSnapshot(async (path) => JSON.parse(await readFile(join(distDir, path), "utf8")));
+  const readPublic = async () => {
+    if (!siteUrl) return null;
+    const read: ReadJson = (path) => fetchJson(new URL(`/${path}`, siteUrl));
+    let snapshot = await readSnapshot(read);
+    for (const ms of [5_000, 10_000]) {
+      if (snapshot.manifest.revision === dist.manifest.revision) break;
+      await delay(ms);
+      snapshot = await readSnapshot(read);
+    }
+    return snapshot;
+  };
   const [schedule, served] = await Promise.allSettled([
     fetchJson(SCHEDULE_URL, UPSTREAM_HEADERS).then((raw) => latestDueSlate(raw, cutoff)),
-    siteUrl ? readSnapshot((path) => fetchJson(new URL(`/${path}`, siteUrl))) : Promise.resolve(null),
+    readPublic(),
   ]);
 
   const published = (served.status === "fulfilled" && served.value) || dist;

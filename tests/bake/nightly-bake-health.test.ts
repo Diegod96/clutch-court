@@ -55,6 +55,31 @@ const scheduleFetch = (payload = nbaSchedule) => vi.fn<typeof fetch>().mockImple
   return Response.json(payload);
 });
 
+const manifestUrl = `${siteUrl}/manifest.json`;
+const indexUrl = (revision: string) => `${siteUrl}/revisions/${revision}/index.json`;
+
+async function checkPublic(...responses: Response[]) {
+  const distDir = await writeSnapshot(snapshot("deployed", latestFinals));
+  const events: (string | number)[] = [];
+  const health = await checkNightlyHealth({
+    distDir, now, siteUrl,
+    delay: async (ms) => { events.push(ms); },
+    fetcher: async (url) => {
+      events.push(String(url));
+      if (String(url) === SCHEDULE_URL) return Response.json(nbaSchedule);
+      const response = responses.shift();
+      if (!response) throw new Error("Unexpected fetch");
+      return response;
+    },
+  });
+  return { ...health, events };
+}
+
+function publicSnapshot(...args: Parameters<typeof snapshot>) {
+  const { manifest, index } = snapshot(...args);
+  return [Response.json(manifest), Response.json(index)];
+}
+
 describe("nightly game freshness", () => {
   it("warns when a successful bake renews checkedAt but still publishes older games", async () => {
     const distDir = await writeSnapshot(snapshot(fixtureManifest.revision, [game("0022600335", "2026-12-02")]));
@@ -91,7 +116,11 @@ describe("nightly game freshness", () => {
 
   it("accepts unchanged data on off-days when every final from the latest due slate is indexed", async () => {
     const distDir = await writeSnapshot(snapshot("current", latestFinals));
-    const health = await checkNightlyHealth({ distDir, now: new Date("2026-12-15T11:00:00Z"), fetcher: scheduleFetch() });
+    const delay = vi.fn<() => Promise<void>>();
+    const fetcher = scheduleFetch();
+    const health = await checkNightlyHealth({ distDir, now: new Date("2026-12-15T11:00:00Z"), fetcher, delay });
+    expect(delay).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
     expect(health.warnings).toEqual([]);
     expect(health.summary).toContain("Complete finals coverage for the latest due NBA slate");
     expect(health.summary).toContain("Latest due NBA slate: 2026-12-08 (2/2 finals indexed on that date)");
@@ -155,18 +184,23 @@ describe("nightly game freshness", () => {
     await expect(checkNightlyHealth({ distDir, now, fetcher: scheduleFetch() })).rejects.toThrow("Conflicting index dates");
   });
 
-  it("checks the revision served by the public site after a green deploy", async () => {
-    const distDir = await writeSnapshot(snapshot("deployed", latestFinals));
-    const old = snapshot("still-served", [game(firstFinal)]);
-    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url) => {
-      switch (String(url)) {
-        case SCHEDULE_URL: return Response.json(nbaSchedule);
-        case `${siteUrl}/manifest.json`: return Response.json(old.manifest);
-        case `${siteUrl}/revisions/still-served/index.json`: return Response.json(old.index);
-        default: throw new Error("Unexpected fetch");
-      }
-    });
-    const health = await checkNightlyHealth({ distDir, now, siteUrl, fetcher });
+  it("stops retrying as soon as the public revision catches up", async () => {
+    const health = await checkPublic(...publicSnapshot("old", []), ...publicSnapshot("deployed", latestFinals));
+    expect(health.events).toEqual([SCHEDULE_URL, manifestUrl, indexUrl("old"), 5_000, manifestUrl, indexUrl("deployed")]);
+    expect(health.warnings).toEqual([]);
+    expect(health.summary).toContain("Source: Public site");
+    expect(health.summary).toContain("Revision: `deployed`");
+  });
+
+  it("reports the last public snapshot when the revision mismatch persists", async () => {
+    const health = await checkPublic(
+      ...publicSnapshot("old", []), ...publicSnapshot("old", []), ...publicSnapshot("still-served", [game(firstFinal)]),
+    );
+    expect(health.events).toEqual([
+      SCHEDULE_URL, manifestUrl, indexUrl("old"),
+      5_000, manifestUrl, indexUrl("old"),
+      10_000, manifestUrl, indexUrl("still-served"),
+    ]);
     expect(health.summary).toContain("Source: Public site");
     expect(health.summary).toContain("Revision: `still-served`");
     expect(health.warnings).toEqual([
@@ -175,10 +209,29 @@ describe("nightly game freshness", () => {
     ]);
   });
 
+  it("warns immediately about missing finals on a matching public revision", async () => {
+    const health = await checkPublic(...publicSnapshot("deployed", [game(firstFinal)]));
+    expect(health.events).toEqual([SCHEDULE_URL, manifestUrl, indexUrl("deployed")]);
+    expect(health.warnings).toEqual([expect.stringContaining("missing 1 of 2 NBA finals")]);
+  });
+
+  it("falls back to dist immediately when a retry returns an inconsistent index", async () => {
+    const health = await checkPublic(
+      ...publicSnapshot("old", []),
+      Response.json(snapshot("deployed", latestFinals).manifest), Response.json(snapshot("old", []).index),
+    );
+    expect(health.events).toEqual([SCHEDULE_URL, manifestUrl, indexUrl("old"), 5_000, manifestUrl, indexUrl("deployed")]);
+    expect(health.summary).toContain("Source: Deployed build output (dist)");
+    expect(health.warnings).toEqual([expect.stringContaining("Could not read the public manifest and index")]);
+  });
+
   it("reports unavailable lookups and an invalid policy without confirming freshness", async () => {
     const distDir = await writeSnapshot(snapshot("deployed", latestFinals));
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 503 }));
-    const health = await checkNightlyHealth({ distDir, now, siteUrl, graceDaysInput: "-1", fetcher });
+    const delay = vi.fn<() => Promise<void>>();
+    const health = await checkNightlyHealth({ distDir, now, siteUrl, graceDaysInput: "-1", fetcher, delay });
+    expect(delay).not.toHaveBeenCalled();
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([SCHEDULE_URL, manifestUrl]);
     expect(health.summary).toContain("Unknown: NBA schedule unavailable or invalid");
     expect(health.summary).toContain("Cutoff: 2026-12-08 ET (grace days: 1");
     expect(health.summary).toContain("Source: Deployed build output (dist)");

@@ -92,6 +92,51 @@ test("degrades malformed search values and keeps an unavailable team visible", a
   await expect(page.getByRole("heading", { name: "No games match your filters" })).toBeVisible();
 });
 
+for (const width of [320, 375]) {
+  test(`fits mobile filters, full dates and both sort labels at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 740 });
+    await page.route("**/revisions/*/index.json", async (route) => {
+      const index = await (await route.fetch()).json();
+      const games = Array.from({ length: 369 }, (_, i) => ({
+        ...index.games[0], gameId: String(22600001 + i).padStart(10, "0"),
+      }));
+      await route.fulfill({ json: { ...index, games } });
+    });
+    await page.goto("/");
+    const status = page.getByRole("status");
+    await expect(status).toHaveText("Showing 369 of 369 games");
+    const start = page.getByLabel("Start date");
+    const end = page.getByLabel("End date");
+    const sort = page.getByLabel("Sort games");
+    for (const field of [page.getByRole("combobox", { name: "Team" }), start, end, sort]) {
+      await expect(field).toHaveCSS("font-size", "16px");
+      expect((await field.boundingBox())?.height, field.toString()).toBeGreaterThanOrEqual(44);
+    }
+    for (const order of ["lead", "recent"]) {
+      if (order === "recent") {
+        await start.fill("2026-10-01");
+        await end.fill("2026-12-31");
+        await sort.selectOption(order);
+      }
+      await expect(sort).toHaveValue(order);
+      await expect(status).toHaveText("Showing 369 of 369 games");
+      for (const field of [start, end, sort]) {
+        // Native controls can clip text internally without increasing scrollWidth.
+        const { actual, intrinsic } = await field.evaluate((el) => {
+          const actual = el.getBoundingClientRect().width;
+          el.style.width = "max-content";
+          const intrinsic = el.getBoundingClientRect().width;
+          el.style.removeProperty("width");
+          return { actual, intrinsic };
+        });
+        expect(actual, field.toString()).toBeGreaterThanOrEqual(intrinsic);
+      }
+      expect((await status.boundingBox())!.y).toBeGreaterThanOrEqual((await sort.boundingBox())!.y);
+      expect(await page.locator("html").evaluate((el) => el.scrollWidth)).toBe(width);
+    }
+  });
+}
+
 test.describe("390px touch layout", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
@@ -101,7 +146,7 @@ test.describe("390px touch layout", () => {
     const start = page.getByLabel("Start date");
     const end = page.getByLabel("End date");
     const reset = page.getByRole("button", { name: "Reset filters" });
-    for (const control of [team, start, end, reset]) {
+    for (const control of [team, start, end, reset, page.getByLabel("Sort games")]) {
       await expect(control).toBeInViewport();
       const bounds = await control.boundingBox();
       expect(bounds?.height).toBeGreaterThanOrEqual(44);

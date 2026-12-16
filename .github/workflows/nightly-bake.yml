@@ -38,7 +38,7 @@ jobs:
         run: rm -rf public/manifest.json public/revisions
 
       - name: Restore prior revision & AI cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .cache/clutchcourt

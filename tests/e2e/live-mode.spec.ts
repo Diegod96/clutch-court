@@ -70,6 +70,30 @@ async function mockLiveApi(page: Page, mocks: LiveMocks = {}): Promise<string[]>
 }
 
 test.describe("Live Tonight (/live)", () => {
+  test("keeps the closing five tint across opaque sticky names when scrolling sideways", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 720 });
+    await mockLiveApi(page);
+    await page.goto(`/live?game=${DEN_NOP}`);
+    const box = page.getByRole("region", { name: "Player box score" });
+    const rows = box.getByTestId(/^live-player-/);
+    const badge = page.getByTestId(/^live-oncourt-/);
+    const closing = rows.filter({ has: badge }).first();
+    const name = closing.getByRole("cell").first();
+    const bench = rows.filter({ hasNot: badge }).first().getByRole("cell").first();
+    await box.scrollIntoViewIfNeeded();
+    const left = (await name.boundingBox())!.x;
+    const offset = await box.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+      return el.scrollLeft;
+    });
+    expect(offset).toBeGreaterThan(0);
+    expect((await name.boundingBox())!.x).toBeCloseTo(left);
+    const color = await name.evaluate((el) => el.ownerDocument.defaultView!.getComputedStyle(el).backgroundColor);
+    expect(color).not.toMatch(/rgba|\/|transparent/);
+    await expect(bench).not.toHaveCSS("background-color", color);
+    await expect(closing).toHaveCSS("background-color", color);
+  });
+
   test("refreshes league priors to match a fresh load of the newly published revision", async ({ page }) => {
     await mockLiveApi(page);
     const manifest = ManifestSchema.parse(readJson("public/manifest.json"));

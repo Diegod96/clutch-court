@@ -32,7 +32,8 @@ const FILTERS: readonly { id: Filter; label: string }[] = [
 ];
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400";
-const fieldControl = `min-h-11 w-full min-w-0 font-normal tracking-normal normal-case rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 min-[380px]:text-base sm:min-h-[42px] sm:text-sm ${focusRing}`;
+const fieldControl = `min-h-11 w-full min-w-0 font-normal tracking-normal normal-case rounded-md border border-zinc-700 bg-zinc-950 px-2 text-base text-zinc-100 sm:min-h-[42px] sm:text-sm ${focusRing}`;
+const dateLabel = "grid min-w-0 gap-1 stat-label max-[375px]:col-span-full max-[375px]:grid-cols-[6rem_1fr] max-[375px]:items-center";
 type LoadState =
   | { status: "loading" }
   | { status: "ready"; snapshot: RevisionSnapshot }
@@ -226,13 +227,13 @@ export function CollapseExplorerPage() {
         </div>
         <label className="grid min-w-0 gap-1 stat-label">
           Team
-          <select className={fieldControl} value={team ?? ""} onChange={(e) => updateFilters({ team: e.target.value || undefined })}>
+          <select className={`${fieldControl} max-sm:h-11`} value={team ?? ""} onChange={(e) => updateFilters({ team: e.target.value || undefined })}>
             <option value="">All teams</option>
             {team && !teams.includes(team) && <option value={team}>{team} (unavailable)</option>}
             {teams.map((code) => <option key={code} value={code}>{code}</option>)}
           </select>
         </label>
-        <label className="grid min-w-0 gap-1 stat-label">
+        <label className={dateLabel}>
           Start date
           <input
             type="date"
@@ -243,7 +244,7 @@ export function CollapseExplorerPage() {
             onChange={(e) => updateFilters({ from: e.target.value || undefined })}
           />
         </label>
-        <label className="grid min-w-0 gap-1 stat-label">
+        <label className={dateLabel}>
           End date
           <input
             type="date"
@@ -267,14 +268,16 @@ export function CollapseExplorerPage() {
       </section>
 
       <div className="flex flex-wrap items-center justify-between gap-x-2">
-        <p role="status" className="text-xs text-zinc-300 sm:text-sm">Showing {visible.length} of {games.length} games</p>
+        <p role="status" className="text-xs text-zinc-300 sm:text-sm">
+          <span className="max-[360px]:sr-only">Showing </span>{visible.length} of {games.length} games
+        </p>
         <label className="flex items-center gap-2 text-sm">
           <span className="hidden text-zinc-400 sm:inline">Sort by</span>
           <select
             aria-label="Sort games"
             value={sort ?? "lead"}
             onChange={(e) => updateFilters({ sort: e.target.value === "recent" ? "recent" : undefined })}
-            className="min-h-11 rounded-md bg-zinc-950 px-1 text-xs font-semibold sm:min-h-9 sm:text-sm"
+            className="max-sm:h-11 rounded-md bg-zinc-950 px-1 text-base font-semibold sm:min-h-9 sm:text-sm"
           >
             <option value="lead">Biggest Q4 lead</option>
             <option value="recent">Newest first</option>

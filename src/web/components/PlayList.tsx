@@ -141,6 +141,7 @@ export function PlayList(props: PlayListProps): JSX.Element {
               onClick={() => onSelectPlay(play.actionNumber)}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
                   e.preventDefault();
                   step(e.key === "ArrowDown" ? 1 : -1);
                 } else if (e.key === "Enter" || e.key === " ") {
