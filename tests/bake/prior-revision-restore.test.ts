@@ -304,8 +304,8 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     expect(restored.revision).toBe(ab.revision);
     expect(restored.previousRevision).toBe(abc.revision);
 
-    const { dir: out, runs: [a] } = await publish([FLAGSHIP]);
-    expect((await bake(out, [FLAGSHIP, CONTROL])).previousRevision).toBe(a.revision);
+    const { dir: out, runs: [a, local] } = await publish([FLAGSHIP], [FLAGSHIP, CONTROL]);
+    expect(local.previousRevision).toBe(a.revision);
     const prevOrigin = await serve(published, () => false);
     const next = await bake(out, [FLAGSHIP, CONTROL], { prevOrigin });
 
