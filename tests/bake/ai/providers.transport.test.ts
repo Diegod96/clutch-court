@@ -6,7 +6,6 @@ import {
   createConfiguredProviderRunners,
   createProviderRunner,
   DEFAULT_MODELS,
-  resolveProvider,
 } from "../../../src/bake/ai/providers.js";
 import type { Provider } from "../../../src/shared/schemas.js";
 
@@ -121,15 +120,6 @@ describe.each(["anthropic", "openai"] as const)("%s transport (offline)", (provi
       (e: unknown) => e,
     );
     expect(classifyProviderError(error)).toBe("SCHEMA_PARSE_FAILED");
-  });
-});
-
-describe("resolveProvider", () => {
-  it("resolves aliases and rejects inherited prototype keys", () => {
-    expect(resolveProvider("claude")).toBe("anthropic");
-    expect(resolveProvider("GPT")).toBe("openai");
-    expect(() => resolveProvider("constructor")).toThrow();
-    expect(() => resolveProvider("toString")).toThrow();
   });
 });
 

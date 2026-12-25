@@ -84,12 +84,12 @@ export const PLAYS: FoldedPlay[] = Array.from({ length: 16 }, (_, i) => makePlay
 export const PLAY_ACTIONS = PLAYS.map((p) => p.actionNumber);
 
 export function makeBundle(
-  overrides: { gameId?: string; dossier?: CollapseDossier; collapseDetected?: boolean; schemaVersion?: number } = {},
+  overrides: { gameId?: string; dossier?: CollapseDossier; collapseDetected?: boolean } = {},
 ): GameBundle {
   const gameId = overrides.gameId ?? GAME_ID;
   const collapseDetected = overrides.collapseDetected ?? true;
   return GameBundleSchema.parse({
-    schemaVersion: overrides.schemaVersion ?? 1,
+    schemaVersion: 1,
     gameId,
     gameDate: "2026-11-20",
     home: { teamId: 1610612755, tricode: "PHI" },
