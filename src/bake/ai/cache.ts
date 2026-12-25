@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { buildFallbackClaims, validateModelDiagnosis } from "../../shared/diagnosisClaims.js";
 import {
   type CollapseDossier,
   type GameBundle,
@@ -9,10 +10,8 @@ import {
   PublishedDiagnosisSchema,
 } from "../../shared/schemas.js";
 import { DEFAULT_MAX_ATTEMPTS, diagnoseDossier, PROMPT_VERSION } from "./graph.js";
-import { configureTracing, type StructuredDiagnosisRunner } from "./providers.js";
-import { buildFallbackClaims, validateModelDiagnosis } from "./validators.js";
+import type { StructuredDiagnosisRunner } from "./providers.js";
 
-export const DEFAULT_MAX_AI_CALLS = 50;
 export const MAX_REFUSAL_ATTEMPTS = 2;
 
 /** JSON with object keys sorted recursively, so equal values always serialize identically. */
@@ -103,8 +102,6 @@ export interface DiagnoseGameOptions {
   budget: AiBudget;
   noAi?: boolean;
   promptVersion?: string;
-  maxAttempts?: number;
-  timeoutMs?: number;
 }
 
 export interface GameDiagnosisResult {
@@ -117,7 +114,7 @@ export interface GameDiagnosisResult {
 /** Diagnoses one bundle; spends AI calls only on collapse games with findings and a cache miss/retry. */
 export async function diagnoseGameBundle(
   bundle: GameBundle,
-  { runner, cache, budget, noAi = false, promptVersion = PROMPT_VERSION, maxAttempts, timeoutMs }: DiagnoseGameOptions,
+  { runner, cache, budget, noAi = false, promptVersion = PROMPT_VERSION }: DiagnoseGameOptions,
 ): Promise<GameDiagnosisResult> {
   const { dossier, gameId } = bundle;
   const playActionNumbers = bundle.plays.map((p) => p.actionNumber);
@@ -166,7 +163,6 @@ export async function diagnoseGameBundle(
     return { gameId, diagnosis, aiCalls: 0, cacheHit: false };
   }
 
-  const requestedMaxAttempts = maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const { diagnosis: rawDiagnosis, attempts } = await diagnoseDossier({
     dossier,
     runner,
@@ -175,48 +171,14 @@ export async function diagnoseGameBundle(
     priorRefusalAttempts,
     promptVersion,
     // Never let the repair attempt overshoot the run's budget.
-    maxAttempts: Math.min(requestedMaxAttempts, remaining),
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    maxAttempts: Math.min(DEFAULT_MAX_ATTEMPTS, remaining),
   });
   // If budget cut off a permitted repair attempt, defer so the next run can retry.
   const diagnosis =
-    rawDiagnosis.fallbackReason === "VALIDATION_EXHAUSTED" && attempts < requestedMaxAttempts
+    rawDiagnosis.fallbackReason === "VALIDATION_EXHAUSTED" && attempts < DEFAULT_MAX_ATTEMPTS
       ? PublishedDiagnosisSchema.parse({ ...rawDiagnosis, fallbackReason: "BUDGET_DEFERRED" })
       : rawDiagnosis;
   budget.callsUsed += attempts;
   cache[key] = diagnosis;
   return { gameId, diagnosis, aiCalls: attempts, cacheHit: false };
-}
-
-export interface BatchDiagnosisOptions extends Omit<DiagnoseGameOptions, "cache" | "budget"> {
-  bundles: readonly GameBundle[];
-  cachePath: string;
-  maxAiCalls?: number;
-  /** Previously published bundles used to seed keys missing from the cache file. */
-  priorBundles?: readonly GameBundle[];
-}
-
-export async function runBatchDiagnosis({
-  bundles,
-  cachePath,
-  maxAiCalls = DEFAULT_MAX_AI_CALLS,
-  priorBundles = [],
-  ...gameOptions
-}: BatchDiagnosisOptions): Promise<{ results: GameDiagnosisResult[]; callsUsed: number }> {
-  configureTracing();
-  const promptVersion = gameOptions.promptVersion ?? PROMPT_VERSION;
-  const seeded: DiagnosisCache = Object.assign(
-    {},
-    ...[...new Set(bundles.map((b) => b.schemaVersion))].map((schemaVersion) =>
-      seedCacheFromBundles(priorBundles, { promptVersion, schemaVersion }),
-    ),
-  );
-  const cache: DiagnosisCache = { ...seeded, ...(await loadDiagnosisCache(cachePath)) };
-  const budget: AiBudget = { maxAiCalls, callsUsed: 0 };
-  const results: GameDiagnosisResult[] = [];
-  for (const bundle of bundles) {
-    results.push(await diagnoseGameBundle(bundle, { ...gameOptions, cache, budget }));
-  }
-  await saveDiagnosisCache(cachePath, cache);
-  return { results, callsUsed: budget.callsUsed };
 }

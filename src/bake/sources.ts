@@ -33,8 +33,6 @@ function datasetLocation(key: DatasetKey, season: number) {
   return { tag, asset, url: `${RELEASE_BASE_URL}/${tag}/${asset}` };
 }
 
-export const datasetUrl = (key: DatasetKey, season = DEFAULT_SEASON) => datasetLocation(key, season).url;
-
 export const DEFAULT_FIXTURE_DIRS = [
   "fixtures/flagship-collapse",
   "fixtures/boundary-peak7",
