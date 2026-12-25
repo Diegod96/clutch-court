@@ -1,5 +1,7 @@
 import * as z from "zod/mini";
-import { Count, distinct, PositiveInt, Tricode } from "./core.js";
+import { Count, distinct, Tricode } from "./core.js";
+
+const PositiveInt = z.number().check(z.int(), z.positive());
 
 // ---------- Slice 2: season shot profiles (hexbin + EB shrinkage) ----------
 

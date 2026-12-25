@@ -1,14 +1,13 @@
 import { en } from "zod/locales";
 import * as z from "zod/mini";
 
-// `zod/mini` ships without messages; validation errors are shown in the UI.
+// `zod/mini` ships without messages, and the UI shows them. Set once here for every `zod/mini` schema in the app.
 z.config(en());
 
 // ---------- Primitives & enums ----------
 
 // Shared by the schema modules, not part of `../schemas.ts`.
 export const Count = z.number().check(z.int(), z.nonnegative());
-export const PositiveInt = z.number().check(z.int(), z.positive());
 export const Tricode = z.string().check(z.regex(/^[A-Z]{2,4}$/));
 export const TeamSchema = z.object({ teamId: z.number().check(z.int()), tricode: z.string().check(z.minLength(2), z.maxLength(4)) });
 export const distinct = (xs: readonly unknown[]) => new Set(xs).size === xs.length;

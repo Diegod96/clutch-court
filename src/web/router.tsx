@@ -211,9 +211,11 @@ export function parseLiveSearch(raw: Readonly<Record<string, unknown>> | LiveSea
   return out;
 }
 
-/** Fetches a route's data schemas in parallel with its chunk, so its first data load never waits for them. */
-const withSchemas = <T,>(route: Promise<T>, ...schemas: Promise<unknown>[]): Promise<T> =>
-  Promise.all([route, ...schemas]).then(() => route);
+/** Requests a route's data schemas alongside its chunk. The revision client awaits them and reports any failure. */
+const withSchemas = <T,>(route: Promise<T>, ...schemas: Promise<unknown>[]): Promise<T> => {
+  for (const schema of schemas) schema.catch(() => {});
+  return route;
+};
 
 export function createAppRouter(client: RevisionClient = defaultRevisionClient, history?: RouterHistory) {
   const rootRoute = createRootRoute({

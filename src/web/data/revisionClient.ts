@@ -280,7 +280,7 @@ export class RevisionClient {
         if (superseded()) return null;
 
         if (!missing) {
-          const { GameBundleSchema } = await loadGameSchemas();
+          const { GameBundleSchema } = await raceSignal(loadGameSchemas(), controller.signal);
           if (superseded()) return null;
           const bundle = GameBundleSchema.parse(raw);
           if (bundle.gameId !== gameId) {
@@ -448,7 +448,7 @@ export class RevisionClient {
       if (err instanceof MissingResourceError) throw new BaselinesUnavailableError(revision);
       throw err;
     }
-    const data = await this.parseBaselines(raw, revision);
+    const data = await this.parseBaselines(raw, revision, signal);
     if (this.getActiveRevision() === revision) this.cachedBaselines = { revision, data };
     return data;
   }
@@ -500,8 +500,8 @@ export class RevisionClient {
     }
   }
 
-  private async parseBaselines(raw: unknown, revision: string): Promise<SeasonBaselines> {
-    const { SeasonBaselinesSchema } = await loadSeasonSchemas();
+  private async parseBaselines(raw: unknown, revision: string, signal?: AbortSignal): Promise<SeasonBaselines> {
+    const { SeasonBaselinesSchema } = await raceSignal(loadSeasonSchemas(), signal);
     const data = SeasonBaselinesSchema.parse(raw);
     if (data.revision !== revision) throw new Error(`Baselines revision ${data.revision} does not match ${revision}`);
     if (data.schemaVersion !== APP_SCHEMA_VERSION) throw new SchemaMismatchError(data.schemaVersion, APP_SCHEMA_VERSION);
@@ -519,7 +519,7 @@ export class RevisionClient {
       if (err instanceof MissingResourceError) return null;
       throw err;
     }
-    const { TeamShotProfileSchema } = await loadSeasonSchemas();
+    const { TeamShotProfileSchema } = await raceSignal(loadSeasonSchemas(), signal);
     const profile = TeamShotProfileSchema.parse(raw);
     if (profile.revision !== revision || profile.tricode !== tricode) {
       throw new Error(`Team profile ${profile.tricode}@${profile.revision} does not match ${tricode}@${revision}`);
