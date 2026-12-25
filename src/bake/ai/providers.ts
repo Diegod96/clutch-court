@@ -21,26 +21,9 @@ const PROVIDER_ENV = {
   openai: { key: "OPENAI_API_KEY", model: "CLUTCHCOURT_OPENAI_MODEL" },
 } as const;
 
-const ALIASES = new Map<string, Provider>([
-  ["anthropic", "anthropic"],
-  ["claude", "anthropic"],
-  ["openai", "openai"],
-  ["gpt", "openai"],
-]);
-
-/** Accepts `anthropic` / `openai` plus the `claude` / `gpt` aliases (case-insensitive). */
-export function resolveProvider(name: string): Provider {
-  const provider = ALIASES.get(name.trim().toLowerCase());
-  if (!provider) throw new Error(`Unknown AI provider "${name}" (expected anthropic | openai | claude | gpt)`);
-  return provider;
-}
-
 export interface ProviderRunnerConfig {
-  provider: Provider | "claude" | "gpt";
-  /** Defaults to CLUTCHCOURT_<PROVIDER>_MODEL, then DEFAULT_MODELS. */
-  model?: string;
-  /** Defaults to ANTHROPIC_API_KEY / OPENAI_API_KEY. */
-  apiKey?: string;
+  provider: Provider;
+  apiKey: string;
   /** Transport override (offline tests inject a mock here). */
   fetch?: typeof fetch;
 }
@@ -55,10 +38,8 @@ export function createConfiguredProviderRunners(env: NodeJS.ProcessEnv = process
 
 export function createProviderRunner(config: ProviderRunnerConfig, env: NodeJS.ProcessEnv = process.env): StructuredDiagnosisRunner {
   configureTracing(env);
-  const provider = resolveProvider(config.provider);
-  const variables = PROVIDER_ENV[provider];
-  const modelId = config.model ?? (env[variables.model]?.trim() || DEFAULT_MODELS[provider]);
-  const apiKey = config.apiKey ?? env[variables.key]?.trim();
+  const { provider, apiKey } = config;
+  const modelId = env[PROVIDER_ENV[provider].model]?.trim() || DEFAULT_MODELS[provider];
 
   if (provider === "anthropic") {
     const model = new ChatAnthropic({

@@ -33,8 +33,6 @@ function datasetLocation(key: DatasetKey, season: number) {
   return { tag, asset, url: `${RELEASE_BASE_URL}/${tag}/${asset}` };
 }
 
-export const datasetUrl = (key: DatasetKey, season = DEFAULT_SEASON) => datasetLocation(key, season).url;
-
 export const DEFAULT_FIXTURE_DIRS = [
   "fixtures/flagship-collapse",
   "fixtures/boundary-peak7",
@@ -120,8 +118,6 @@ export interface FetchLiveOptions {
   /** NBA season ending year (default 2027 for 2026–27). */
   season?: number;
   cacheDir?: string;
-  /** Asset file name (e.g. `nba_play_by_play_2027.parquet`) -> expected SHA-256; mismatch fails closed. */
-  expectedSha256?: Partial<Record<string, string>>;
   fetchImpl?: typeof fetch;
   /** Download team game logs for `game_date` mapping (default true; a failed download is non-fatal). */
   includeTeamGameLogs?: boolean;
@@ -175,7 +171,7 @@ export async function fetchLiveSources(options: FetchLiveOptions = {}): Promise<
   const fetchOne = async (key: DatasetKey) => {
     const { tag, asset, url } = datasetLocation(key, season);
     const dest = join(cacheDir, asset);
-    const expected = options.expectedSha256?.[asset] ?? (await fetchReleaseDigest(tag, asset, fetchImpl));
+    const expected = await fetchReleaseDigest(tag, asset, fetchImpl);
     const sha = await downloadVerified(url, dest, expected, fetchImpl);
     fileSha256[displayPath(dest)] = sha;
     return dest;
