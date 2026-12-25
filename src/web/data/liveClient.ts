@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod/mini";
 import type { HalfCourtZone } from "../../shared/schemas.js";
 import {
   buildProvisionalGameAnalysis,

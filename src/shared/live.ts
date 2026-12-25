@@ -1,13 +1,8 @@
-import { z } from "zod";
+import * as z from "zod/mini";
 import { binShots, FALLBACK_LEAGUE_ZONE_FG } from "./hexbin.js";
-import {
-  GameIdSchema,
-  type HalfCourtZone,
-  SeasonShotSplitDataSchema,
-  type SeasonSplit,
-  type ShotZone,
-  ShotZoneSchema,
-} from "./schemas.js";
+import { GameIdSchema, type SeasonSplit } from "./schemas/core.js";
+import { type ShotZone, ShotZoneSchema } from "./schemas/game.js";
+import { type HalfCourtZone, SeasonShotSplitDataSchema } from "./schemas/season.js";
 import { classifyShotZone, resolveCdnShotCoords } from "./zones.js";
 
 // Slice 3 provisional live engine: deterministic analysis of cdn.nba.com live JSON.
@@ -23,9 +18,9 @@ export const COLLAPSE_Q4_LEAD = 8;
 /** A live Q4/OT game is on collapse watch once that lead is down to <= 5 (or gone). */
 export const COLLAPSE_WATCH_MARGIN = 5;
 
-const Count = z.number().int().nonnegative();
-const Rate = z.number().min(0).max(1).nullable();
-const Tricode = z.string().min(2).max(4);
+const Count = z.number().check(z.int(), z.nonnegative());
+const Rate = z.nullable(z.number().check(z.gte(0), z.lte(1)));
+const Tricode = z.string().check(z.minLength(2), z.maxLength(4));
 
 export const LiveGameStatusSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
 export type LiveGameStatus = z.infer<typeof LiveGameStatusSchema>;
@@ -33,13 +28,13 @@ export type LiveGameStatus = z.infer<typeof LiveGameStatusSchema>;
 // ---------- Scoreboard contracts ----------
 
 export const LiveScoreboardTeamSchema = z.object({
-  teamId: z.number().int(),
+  teamId: z.number().check(z.int()),
   teamTricode: Tricode,
   teamCity: z.string(),
   teamName: z.string(),
   score: Count,
-  wins: Count.nullable(),
-  losses: Count.nullable(),
+  wins: z.nullable(Count),
+  losses: z.nullable(Count),
 });
 export type LiveScoreboardTeam = z.infer<typeof LiveScoreboardTeamSchema>;
 
@@ -61,7 +56,7 @@ export const LiveScoreboardResponseSchema = z.object({
   source: z.enum(["today", "recent"]),
   fetchedAt: z.iso.datetime(),
   /** Scoreboard date (today) or the latest included date (recent); null when nothing qualifies. */
-  gameDate: z.iso.date().nullable(),
+  gameDate: z.nullable(z.iso.date()),
   games: z.array(LiveScoreboardGameSchema),
 });
 export type LiveScoreboardResponse = z.infer<typeof LiveScoreboardResponseSchema>;
@@ -80,15 +75,15 @@ export const LiveEventKindSchema = z.enum([
 export type LiveEventKind = z.infer<typeof LiveEventKindSchema>;
 
 export const MarginPointSchema = z.object({
-  actionNumber: z.number().int(),
-  period: z.number().int().positive(),
-  clockSeconds: z.number().nonnegative(),
+  actionNumber: z.number().check(z.int()),
+  period: z.number().check(z.int(), z.positive()),
+  clockSeconds: z.number().check(z.nonnegative()),
   clockDisplay: z.string(),
   scoreHome: Count,
   scoreAway: Count,
-  homeMargin: z.number().int(),
+  homeMargin: z.number().check(z.int()),
   description: z.string(),
-  teamTricode: Tricode.nullable(),
+  teamTricode: z.nullable(Tricode),
   eventKind: LiveEventKindSchema,
 });
 export type MarginPoint = z.infer<typeof MarginPointSchema>;
@@ -99,26 +94,26 @@ export type CollapseStatus = z.infer<typeof CollapseStatusSchema>;
 export const LiveCollapseSchema = z.object({
   collapseStatus: CollapseStatusSchema,
   /** Q4 peak lead of the team under watch (the eventual loser once Final); null when no team led in Q4. */
-  peakLead: Count.nullable(),
-  peakLeadTeamTricode: Tricode.nullable(),
-  peakLeadPeriod: z.number().int().positive().nullable(),
-  peakLeadClock: z.string().nullable(),
-  peakLeadActionNumber: z.number().int().nullable(),
+  peakLead: z.nullable(Count),
+  peakLeadTeamTricode: z.nullable(Tricode),
+  peakLeadPeriod: z.nullable(z.number().check(z.int(), z.positive())),
+  peakLeadClock: z.nullable(z.string()),
+  peakLeadActionNumber: z.nullable(z.number().check(z.int())),
   /** `peakLead − current margin` of that team (e.g. +19 → −6 is a 25-point swing). */
-  swingMargin: z.number().int().nullable(),
+  swingMargin: z.nullable(z.number().check(z.int())),
 });
 export type LiveCollapse = z.infer<typeof LiveCollapseSchema>;
 
 export const LiveShotSchema = z.object({
-  actionNumber: z.number().int(),
-  period: z.number().int().positive(),
+  actionNumber: z.number().check(z.int()),
+  period: z.number().check(z.int(), z.positive()),
   clockDisplay: z.string(),
   teamTricode: Tricode,
-  personId: z.number().int(),
+  personId: z.number().check(z.int()),
   playerName: z.string(),
   /** Legacy tenths-of-a-foot coordinates, hoop at (0, 0). */
-  x: z.number().nullable(),
-  y: z.number().nullable(),
+  x: z.nullable(z.number()),
+  y: z.nullable(z.number()),
   shotValue: z.union([z.literal(2), z.literal(3)]),
   made: z.boolean(),
   zone: ShotZoneSchema,
@@ -134,7 +129,7 @@ export const LiveSplitSummarySchema = z.object({
   fg3a: Count,
   fg3m: Count,
   fg3Pct: Rate,
-  efgPct: z.number().min(0).max(1.5).nullable(),
+  efgPct: z.nullable(z.number().check(z.gte(0), z.lte(1.5))),
   rimShare: Rate,
   midrangeShare: Rate,
   assistedFgm: Count,
@@ -146,14 +141,14 @@ export const LiveSplitSummarySchema = z.object({
 export type LiveSplitSummary = z.infer<typeof LiveSplitSummarySchema>;
 
 export const LivePlayerSchema = z.object({
-  personId: z.number().int(),
+  personId: z.number().check(z.int()),
   name: z.string(),
   nameI: z.string(),
   jerseyNum: z.string(),
   starter: z.boolean(),
   oncourt: z.boolean(),
   /** Decimal minutes. */
-  minutes: z.number().nonnegative(),
+  minutes: z.number().check(z.nonnegative()),
   points: Count,
   fgm: Count,
   fga: Count,
@@ -162,19 +157,19 @@ export const LivePlayerSchema = z.object({
   assists: Count,
   turnovers: Count,
   rebounds: Count,
-  plusMinus: z.number().int(),
+  plusMinus: z.number().check(z.int()),
 });
 export type LivePlayer = z.infer<typeof LivePlayerSchema>;
 
 export const LiveTeamSchema = z.object({
-  teamId: z.number().int(),
+  teamId: z.number().check(z.int()),
   teamTricode: Tricode,
   teamCity: z.string(),
   teamName: z.string(),
   score: Count,
   splits: z.object({ all: LiveSplitSummarySchema, q4: LiveSplitSummarySchema, clutch: LiveSplitSummarySchema }),
-  onCourt: z.array(z.number().int()),
-  starters: z.array(z.number().int()),
+  onCourt: z.array(z.number().check(z.int())),
+  starters: z.array(z.number().check(z.int())),
   /** Players who appeared, by points then minutes. */
   players: z.array(LivePlayerSchema),
 });
@@ -182,7 +177,7 @@ export type LiveTeam = z.infer<typeof LiveTeamSchema>;
 
 export const ProvisionalLiveGameSchema = z.object({
   provisional: z.literal(true),
-  dataNote: z.string().min(1),
+  dataNote: z.string().check(z.minLength(1)),
   gameId: GameIdSchema,
   gameStatus: LiveGameStatusSchema,
   gameStatusText: z.string(),
@@ -199,17 +194,17 @@ export type ProvisionalLiveGame = z.infer<typeof ProvisionalLiveGameSchema>;
 
 // ---------- Raw cdn.nba.com shapes (only the fields we read) ----------
 
-const RawNum = z.number().nullish().transform((v) => v ?? 0);
-const RawStr = z.string().nullish().transform((v) => v ?? "");
+const RawNum = z.pipe(z.nullish(z.number()), z.transform((v) => v ?? 0));
+const RawStr = z.pipe(z.nullish(z.string()), z.transform((v) => v ?? ""));
 
 const RawScoreboardTeamSchema = z.object({
-  teamId: z.number().int(),
+  teamId: z.number().check(z.int()),
   teamTricode: z.string(),
   teamCity: RawStr,
   teamName: RawStr,
   score: RawNum,
-  wins: z.number().int().nullish().transform((v) => v ?? null),
-  losses: z.number().int().nullish().transform((v) => v ?? null),
+  wins: z.pipe(z.nullish(z.number().check(z.int())), z.transform((v) => v ?? null)),
+  losses: z.pipe(z.nullish(z.number().check(z.int())), z.transform((v) => v ?? null)),
 });
 
 const RawScoreboardSchema = z.object({
@@ -218,7 +213,7 @@ const RawScoreboardSchema = z.object({
     games: z.array(
       z.object({
         gameId: z.string(),
-        gameStatus: z.number().int(),
+        gameStatus: z.number().check(z.int()),
         gameStatusText: RawStr,
         period: RawNum,
         gameClock: RawStr,
@@ -238,7 +233,7 @@ const RawScheduleSchema = z.object({
         games: z.array(
           z.object({
             gameId: z.string(),
-            gameStatus: z.number().int(),
+            gameStatus: z.number().check(z.int()),
             gameStatusText: RawStr,
             gameDateTimeUTC: RawStr,
             homeTeam: RawScoreboardTeamSchema,
@@ -251,27 +246,27 @@ const RawScheduleSchema = z.object({
 });
 
 const RawActionSchema = z.object({
-  actionNumber: z.number().int(),
-  orderNumber: z.number().optional(),
+  actionNumber: z.number().check(z.int()),
+  orderNumber: z.optional(z.number()),
   clock: z.string(),
-  period: z.number().int().positive(),
-  teamId: z.number().int().nullish(),
-  teamTricode: z.string().nullish(),
-  personId: z.number().int().nullish(),
-  playerName: z.string().nullish(),
-  playerNameI: z.string().nullish(),
+  period: z.number().check(z.int(), z.positive()),
+  teamId: z.nullish(z.number().check(z.int())),
+  teamTricode: z.nullish(z.string()),
+  personId: z.nullish(z.number().check(z.int())),
+  playerName: z.nullish(z.string()),
+  playerNameI: z.nullish(z.string()),
   actionType: z.string(),
-  subType: z.string().nullish(),
-  x: z.number().nullish(),
-  y: z.number().nullish(),
-  side: z.string().nullish(),
-  xLegacy: z.number().nullish(),
-  yLegacy: z.number().nullish(),
-  isFieldGoal: z.number().nullish(),
-  shotResult: z.string().nullish(),
-  scoreHome: z.union([z.string(), z.number()]).nullish(),
-  scoreAway: z.union([z.string(), z.number()]).nullish(),
-  assistPersonId: z.number().int().nullish(),
+  subType: z.nullish(z.string()),
+  x: z.nullish(z.number()),
+  y: z.nullish(z.number()),
+  side: z.nullish(z.string()),
+  xLegacy: z.nullish(z.number()),
+  yLegacy: z.nullish(z.number()),
+  isFieldGoal: z.nullish(z.number()),
+  shotResult: z.nullish(z.string()),
+  scoreHome: z.nullish(z.union([z.string(), z.number()])),
+  scoreAway: z.nullish(z.union([z.string(), z.number()])),
+  assistPersonId: z.nullish(z.number().check(z.int())),
   description: RawStr,
 });
 type RawAction = z.infer<typeof RawActionSchema>;
@@ -281,43 +276,45 @@ const RawPlayByPlaySchema = z.object({
 });
 
 const RawPlayerSchema = z.object({
-  personId: z.number().int(),
+  personId: z.number().check(z.int()),
   name: RawStr,
   nameI: RawStr,
   jerseyNum: RawStr,
   starter: RawStr,
   oncourt: RawStr,
   played: RawStr,
-  statistics: z
-    .object({
-      minutes: RawStr,
-      points: RawNum,
-      fieldGoalsMade: RawNum,
-      fieldGoalsAttempted: RawNum,
-      threePointersMade: RawNum,
-      threePointersAttempted: RawNum,
-      assists: RawNum,
-      turnovers: RawNum,
-      reboundsTotal: RawNum,
-      plusMinusPoints: RawNum,
-    })
-    .nullish()
-    .transform((v) => v ?? undefined),
+  statistics: z.pipe(
+    z.nullish(
+      z.object({
+        minutes: RawStr,
+        points: RawNum,
+        fieldGoalsMade: RawNum,
+        fieldGoalsAttempted: RawNum,
+        threePointersMade: RawNum,
+        threePointersAttempted: RawNum,
+        assists: RawNum,
+        turnovers: RawNum,
+        reboundsTotal: RawNum,
+        plusMinusPoints: RawNum,
+      }),
+    ),
+    z.transform((v) => v ?? undefined),
+  ),
 });
 
 const RawBoxTeamSchema = z.object({
-  teamId: z.number().int(),
+  teamId: z.number().check(z.int()),
   teamTricode: z.string(),
   teamCity: RawStr,
   teamName: RawStr,
   score: RawNum,
-  players: z.array(RawPlayerSchema).nullish().transform((v) => v ?? []),
+  players: z.pipe(z.nullish(z.array(RawPlayerSchema)), z.transform((v) => v ?? [])),
 });
 
 const RawBoxscoreSchema = z.object({
   game: z.object({
     gameId: z.string(),
-    gameStatus: z.number().int(),
+    gameStatus: z.number().check(z.int()),
     gameStatusText: RawStr,
     period: RawNum,
     gameClock: RawStr,

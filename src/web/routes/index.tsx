@@ -1,6 +1,6 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { z } from "zod";
+import * as z from "zod/mini";
 import type { GameIndexEntry } from "../../shared/schemas.js";
 import { FinalScore, gameDateLabel, leadSummary } from "../components/GameSummary.js";
 import type { RevisionSnapshot } from "../data/revisionClient.js";
@@ -8,11 +8,11 @@ import { useRevisionClient } from "../router.js";
 
 const routeApi = getRouteApi("/");
 
-const optionalDate = z.iso.date().optional().catch(undefined);
+const optionalDate = z.catch(z.optional(z.iso.date()), undefined);
 export const CollapseExplorerSearchSchema = z.object({
-  filter: z.enum(["collapse", "control"]).optional().catch(undefined),
-  team: z.string().toUpperCase().regex(/^[A-Z]{2,4}$/).optional().catch(undefined),
-  sort: z.literal("recent").optional().catch(undefined),
+  filter: z.catch(z.optional(z.enum(["collapse", "control"])), undefined),
+  team: z.catch(z.optional(z.string().check(z.toUpperCase(), z.regex(/^[A-Z]{2,4}$/))), undefined),
+  sort: z.catch(z.optional(z.literal("recent")), undefined),
   from: optionalDate,
   to: optionalDate,
 });

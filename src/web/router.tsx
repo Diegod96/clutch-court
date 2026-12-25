@@ -17,8 +17,8 @@ import {
   parseShotExplorerSearch,
   type ShotExplorerSearch,
   stringifyRawSearch,
-} from "../shared/schemas.js";
-import { defaultRevisionClient, type RevisionClient } from "./data/revisionClient.js";
+} from "../shared/schemas/core.js";
+import { defaultRevisionClient, loadGameSchemas, loadSeasonSchemas, type RevisionClient } from "./data/revisionClient.js";
 import { CollapseExplorerPage, type CollapseExplorerSearch, CollapseExplorerSearchSchema } from "./routes/index.js";
 
 export const REPO_URL = "https://github.com/Diegod96/clutch-court";
@@ -211,6 +211,12 @@ export function parseLiveSearch(raw: Readonly<Record<string, unknown>> | LiveSea
   return out;
 }
 
+/** Requests a route's data schemas alongside its chunk. The revision client awaits them and reports any failure. */
+const withSchemas = <T,>(route: Promise<T>, ...schemas: Promise<unknown>[]): Promise<T> => {
+  for (const schema of schemas) schema.catch(() => {});
+  return route;
+};
+
 export function createAppRouter(client: RevisionClient = defaultRevisionClient, history?: RouterHistory) {
   const rootRoute = createRootRoute({
     component: () => (
@@ -232,7 +238,10 @@ export function createAppRouter(client: RevisionClient = defaultRevisionClient, 
     path: "/game/$gameId",
     // Input typed as Partial so links to a game need no search params; the schema degrades bad values.
     validateSearch: (search: Partial<FilmRoomSearch> & SearchSchemaInput) => FilmRoomSearchSchema.parse(search),
-    component: lazyRouteComponent(() => import("./routes/game.$gameId.js"), "FilmRoomPage"),
+    component: lazyRouteComponent(
+      () => withSchemas(import("./routes/game.$gameId.js"), loadGameSchemas(), loadSeasonSchemas()),
+      "FilmRoomPage",
+    ),
   });
 
   const shotsRoute = createRoute({
@@ -240,7 +249,7 @@ export function createAppRouter(client: RevisionClient = defaultRevisionClient, 
     path: "/shots",
     // Input typed as Partial so plain `/shots` links need no search params; malformed values degrade to defaults.
     validateSearch: (raw: Partial<ShotExplorerSearch> & SearchSchemaInput) => parseShotExplorerSearch(raw),
-    component: lazyRouteComponent(() => import("./routes/shots.js"), "ShotExplorerPage"),
+    component: lazyRouteComponent(() => withSchemas(import("./routes/shots.js"), loadSeasonSchemas()), "ShotExplorerPage"),
   });
 
   const liveRoute = createRoute({
