@@ -471,7 +471,8 @@ describe("abort gates (zero writes)", { timeout: BAKE_TIMEOUT }, () => {
     expect((err as Error).message).toMatch(/quarantine rate 1\/1 exceeds 2%.*0022600203:PAIRING_MISMATCH/);
     expect(existsSync(fresh)).toBe(false);
 
-    const { dir: out } = await publish([FLAGSHIP, CONTROL, BOUNDARY]);
+    const out = await makeTempDir();
+    await bake(out, [FLAGSHIP, CONTROL, BOUNDARY]);
     const before = await snapshot(out);
     const err2 = await bake(out, [FLAGSHIP, CONTROL, BOUNDARY, "fixtures/negative/null-key"]).catch((e: unknown) => e);
     expect(err2).toBeInstanceOf(BakeAbortError);

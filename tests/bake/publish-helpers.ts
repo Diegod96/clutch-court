@@ -126,6 +126,7 @@ function bakePristine(slates: readonly Slate[]): Promise<Pristine> {
 /**
  * Starting state for a test: a private output directory in which each slate was baked in order.
  * The bakes are real but shared; every caller gets its own byte copy of the files and results.
+ * Call it before arming any mock: the first caller runs the bake that later callers copy.
  */
 export async function publish<const S extends readonly Slate[]>(...slates: S): Promise<{ dir: string; runs: { [K in keyof S]: BakeRunResult } }> {
   const source = await bakePristine(slates);

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
@@ -141,8 +141,7 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
 
   it("rejects a retained score that disagrees with its bundle and restores a consistent copy when available", async () => {
     const { dir: out, runs: [first] } = await publish([FLAGSHIP]);
-    const published = await makeTempDir();
-    await cp(out, published, { recursive: true });
+    const { dir: published } = await publish([FLAGSHIP]);
     const indexPath = join(out, "revisions", first.revision, "index.json");
     const index = GameIndexSchema.parse(await readJson(indexPath));
     index.games[0]!.finalScoreHome += 5;
