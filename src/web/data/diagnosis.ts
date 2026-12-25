@@ -1,5 +1,6 @@
 import { buildDossierClaims } from "../../shared/diagnosisClaims.js";
-import { type GameBundle, type Provider, ProviderSchema } from "../../shared/schemas.js";
+import type { GameBundle } from "../../shared/schemas.js";
+import { type Provider, ProviderSchema } from "../../shared/schemas/core.js";
 
 export function getDiagnosisView(bundle: GameBundle, requestedProvider: Provider) {
   const diagnoses = ProviderSchema.options.flatMap((provider) => {
