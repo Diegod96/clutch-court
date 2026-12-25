@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, readlink, readdir, readFile } from "node:fs/promises";
+import { cp, readlink, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BaseMessage } from "@langchain/core/messages";
 import { expect } from "vitest";
@@ -105,6 +105,7 @@ interface Pristine {
   files: Awaited<ReturnType<typeof snapshot>>;
 }
 const pristine = new Map<string, Promise<Pristine>>();
+let copies = 0;
 
 /** Bakes `slates` in order into one directory, once per test file. Never hand this directory to a test. */
 function bakePristine(slates: readonly Slate[]): Promise<Pristine> {
@@ -125,7 +126,8 @@ function bakePristine(slates: readonly Slate[]): Promise<Pristine> {
 
 /**
  * Starting state for a test: a private output directory in which each slate was baked in order.
- * The bakes are real but shared; every caller gets its own byte copy of the files and results.
+ * The bakes are real but shared; every caller gets its own copy. Revision files are byte-identical, but each
+ * manifest gets its own timestamps, as separate bakes would, so a test can tell one copy's manifest from another's.
  * Call it before arming any mock: the first caller runs the bake that later callers copy.
  */
 export async function publish<const S extends readonly Slate[]>(...slates: S): Promise<{ dir: string; runs: { [K in keyof S]: BakeRunResult } }> {
@@ -133,6 +135,9 @@ export async function publish<const S extends readonly Slate[]>(...slates: S): P
   const dir = await makeTempDir();
   await cp(source.dir, dir, { recursive: true });
   const runs = structuredClone(source.runs).map((run) => ({ ...run, outDir: dir }));
+  const { manifest } = runs.at(-1)!;
+  manifest.checkedAt = manifest.builtAt = new Date(Date.UTC(2026, 11, 3) + copies++ * 1000).toISOString();
+  await writeFile(join(dir, "manifest.json"), `${JSON.stringify(manifest)}\n`);
   return { dir, runs: runs as { [K in keyof S]: BakeRunResult } };
 }
 
