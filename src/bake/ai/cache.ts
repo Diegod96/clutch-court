@@ -100,12 +100,10 @@ export interface DiagnoseGameOptions {
   runner: StructuredDiagnosisRunner;
   cache: DiagnosisCache;
   budget: AiBudget;
-  noAi?: boolean;
   promptVersion?: string;
 }
 
 export interface GameDiagnosisResult {
-  gameId: string;
   diagnosis: PublishedDiagnosis;
   aiCalls: number;
   cacheHit: boolean;
@@ -114,7 +112,7 @@ export interface GameDiagnosisResult {
 /** Diagnoses one bundle; spends AI calls only on collapse games with findings and a cache miss/retry. */
 export async function diagnoseGameBundle(
   bundle: GameBundle,
-  { runner, cache, budget, noAi = false, promptVersion = PROMPT_VERSION }: DiagnoseGameOptions,
+  { runner, cache, budget, promptVersion = PROMPT_VERSION }: DiagnoseGameOptions,
 ): Promise<GameDiagnosisResult> {
   const { dossier, gameId } = bundle;
   const playActionNumbers = bundle.plays.map((p) => p.actionNumber);
@@ -122,13 +120,13 @@ export async function diagnoseGameBundle(
 
   if (dossier.findings.length === 0) {
     const { diagnosis } = await diagnoseDossier({ dossier, runner, promptVersion });
-    return { gameId, diagnosis, aiCalls: 0, cacheHit: false };
+    return { diagnosis, aiCalls: 0, cacheHit: false };
   }
   if (!bundle.collapseWindow.collapseDetected) {
     // Findings without a detected collapse: deterministic cards, no AI spend.
     const claims = buildFallbackClaims(null, dossier, playActionNumbers);
     const diagnosis = PublishedDiagnosisSchema.parse({ status: "diagnosed", claims, ...meta, fallbackReason: null, refusalAttempts: 0 });
-    return { gameId, diagnosis, aiCalls: 0, cacheHit: false };
+    return { diagnosis, aiCalls: 0, cacheHit: false };
   }
 
   const key = diagnosisCacheKey({
@@ -146,11 +144,11 @@ export async function diagnoseGameBundle(
     validateModelDiagnosis({ claims: rawCached.claims }, dossier, playActionNumbers).valid
       ? rawCached
       : undefined;
-  if (cached && !shouldRetry(cached)) return { gameId, diagnosis: cached, aiCalls: 0, cacheHit: true };
+  if (cached && !shouldRetry(cached)) return { diagnosis: cached, aiCalls: 0, cacheHit: true };
 
   const priorRefusalAttempts = cached?.refusalAttempts ?? 0;
   const remaining = budget.maxAiCalls - budget.callsUsed;
-  if (noAi || remaining <= 0) {
+  if (remaining <= 0) {
     const claims = buildFallbackClaims(null, dossier, playActionNumbers);
     const diagnosis = PublishedDiagnosisSchema.parse({
       status: "diagnosed",
@@ -160,7 +158,7 @@ export async function diagnoseGameBundle(
       refusalAttempts: priorRefusalAttempts,
     });
     cache[key] = diagnosis;
-    return { gameId, diagnosis, aiCalls: 0, cacheHit: false };
+    return { diagnosis, aiCalls: 0, cacheHit: false };
   }
 
   const { diagnosis: rawDiagnosis, attempts } = await diagnoseDossier({
@@ -180,5 +178,5 @@ export async function diagnoseGameBundle(
       : rawDiagnosis;
   budget.callsUsed += attempts;
   cache[key] = diagnosis;
-  return { gameId, diagnosis, aiCalls: attempts, cacheHit: false };
+  return { diagnosis, aiCalls: attempts, cacheHit: false };
 }

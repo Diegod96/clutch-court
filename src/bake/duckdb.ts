@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import {
-  type BakedShot,
   type ClutchSplit,
   type CollapseWindow,
   CollapseWindowSchema,
@@ -17,7 +16,6 @@ import { type AssistInputShot, resolveAssistsForGame } from "./assists.js";
 import { buildCollapseDossier, type DossierMetricRow, METRIC_VERSION, type StintSwingCandidate } from "./dossier.js";
 import { type BakeSources, BakeSourceError, DEFAULT_SEASON, isSeasonEndYear } from "./sources.js";
 
-export { METRIC_VERSION };
 export const SCHEMA_VERSION = 1;
 
 export const SQL_FILES = [
@@ -51,17 +49,9 @@ export interface GameStatusRow {
   detail: string;
 }
 
-/** All `GameBundle` fields (diagnoses empty) plus bake diagnostics. `GameBundleSchema.parse()` strips the extras. */
+/** All `GameBundle` fields (diagnoses empty) plus a heave count that `GameBundleSchema.parse()` strips. */
 export interface BakedGameData extends GameBundle {
-  indexEntry: GameIndexEntry;
   excludedHeaveCount: number;
-  unknownCoordCount: number;
-  liveBallTovCount: number;
-  deadBallTovCount: number;
-  collapseStartOrderIndex: number | null;
-  collapseEndOrderIndex: number | null;
-  metrics: (DossierMetricRow & { loserTeamId: number }) | null;
-  stintSwingCandidates: StintSwingCandidate[];
 }
 
 export interface DuckDbBakeResult {
@@ -261,8 +251,8 @@ const METRIC_KEYS = [
 ] as const satisfies readonly (keyof DossierMetricRow)[];
 const snake = (k: string) => k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 
-const toMetrics = (r: Row): DossierMetricRow & { loserTeamId: number } => {
-  const out = { loserTeamId: num(r.loser_team_id) } as DossierMetricRow & { loserTeamId: number };
+const toMetrics = (r: Row): DossierMetricRow => {
+  const out = {} as DossierMetricRow;
   for (const k of METRIC_KEYS) out[k] = num(r[snake(k)]);
   return out;
 };
@@ -270,7 +260,7 @@ const toMetrics = (r: Row): DossierMetricRow & { loserTeamId: number } => {
 /** Runs the deterministic DuckDB bake (sql/01..04) over the given Parquet sources. */
 export async function runDuckDbBake(
   sources: BakeSources,
-  options: { season?: number; gameDates?: ReadonlyMap<string, string> } = {},
+  options: { season?: number } = {},
 ): Promise<DuckDbBakeResult> {
   const liveSeason = sources.mode === "live" ? options.season ?? DEFAULT_SEASON : null;
   if (liveSeason !== null && !isSeasonEndYear(liveSeason)) throw new BakeSourceError("invalid live bake season");
@@ -285,7 +275,6 @@ export async function runDuckDbBake(
     if (sources.teamGameLogsFile) {
       for (const [g, d] of await loadTeamGameLogDates(c, sources.teamGameLogsFile)) if (!gameDates.has(g)) gameDates.set(g, d);
     }
-    for (const [g, d] of options.gameDates ?? []) gameDates.set(g, d);
 
     for (const file of SQL_FILES) await c.run(readSql(file));
 
@@ -297,10 +286,6 @@ export async function runDuckDbBake(
     }));
 
     const plays = groupBy(await rows(c, "SELECT * EXCLUDE (home_players, away_players) FROM folded_plays ORDER BY game_id, order_index"), toPlay);
-    const playRows = groupBy(
-      await rows(c, "SELECT game_id, order_index, team_id, is_turnover, steal_person_id FROM folded_plays WHERE is_turnover"),
-      (r) => r,
-    );
     const shots = groupBy(await rows(c, "SELECT * FROM baked_shots ORDER BY game_id, order_index"), toShot);
     const rosters = groupBy(await rows(c, "SELECT * FROM roster"), (r) => ({
       teamId: numOrNull(r.team_id),
@@ -403,19 +388,7 @@ export async function runDuckDbBake(
         dossier,
         diagnoses: [],
       });
-      const tovs = playRows.get(s.gameId) ?? [];
-      games.push({
-        ...bundle,
-        indexEntry: gameIndexEntry(bundle),
-        excludedHeaveCount: num(m.excluded_heave_count),
-        unknownCoordCount: gameShots.filter((x: BakedShot) => x.zone === "unknown").length,
-        liveBallTovCount: tovs.filter((r) => r.steal_person_id !== null).length,
-        deadBallTovCount: tovs.filter((r) => r.steal_person_id === null).length,
-        collapseStartOrderIndex,
-        collapseEndOrderIndex,
-        metrics,
-        stintSwingCandidates,
-      });
+      games.push({ ...bundle, excludedHeaveCount: num(m.excluded_heave_count) });
     }
 
     return {

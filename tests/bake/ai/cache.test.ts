@@ -38,7 +38,7 @@ const diagnose = async (
   bundle: GameBundle,
   queue: unknown[],
   cache: DiagnosisCache,
-  { maxAiCalls = 50, ...options }: { maxAiCalls?: number; noAi?: boolean; promptVersion?: string } = {},
+  { maxAiCalls = 50, ...options }: { maxAiCalls?: number; promptVersion?: string } = {},
 ) => {
   const runner = queueRunner(queue);
   const budget = { maxAiCalls, callsUsed: 0 };
@@ -145,8 +145,8 @@ describe("diagnosis cache", () => {
     ]);
   });
 
-  it("--no-ai defers without calling the provider", async () => {
-    const run = await diagnose(makeBundle(), [VALID], {}, { noAi: true });
+  it("a zero budget defers without calling the provider", async () => {
+    const run = await diagnose(makeBundle(), [VALID], {}, { maxAiCalls: 0 });
     expect(run.runner.calls).toHaveLength(0);
     expect(run.diagnosis.fallbackReason).toBe("BUDGET_DEFERRED");
   });
