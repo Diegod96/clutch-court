@@ -1,17 +1,21 @@
-import { z } from "zod";
+import { en } from "zod/locales";
+import * as z from "zod/mini";
+
+// `zod/mini` ships without messages; validation errors are shown in the UI.
+z.config(en());
 
 // ---------- Primitives & enums ----------
 
 // Shared by the schema modules, not part of `../schemas.ts`.
-export const Count = z.number().int().nonnegative();
-export const PositiveInt = z.number().int().positive();
-export const Tricode = z.string().regex(/^[A-Z]{2,4}$/);
-export const TeamSchema = z.object({ teamId: z.number().int(), tricode: z.string().min(2).max(4) });
+export const Count = z.number().check(z.int(), z.nonnegative());
+export const PositiveInt = z.number().check(z.int(), z.positive());
+export const Tricode = z.string().check(z.regex(/^[A-Z]{2,4}$/));
+export const TeamSchema = z.object({ teamId: z.number().check(z.int()), tricode: z.string().check(z.minLength(2), z.maxLength(4)) });
 export const distinct = (xs: readonly unknown[]) => new Set(xs).size === xs.length;
 
-export const GameIdSchema = z.string().regex(/^\d{10}$/);
-export const ActionNumberSchema = z.number().int().positive();
-const Sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+export const GameIdSchema = z.string().check(z.regex(/^\d{10}$/));
+export const ActionNumberSchema = z.number().check(z.int(), z.positive());
+const Sha256 = z.string().check(z.regex(/^[0-9a-f]{64}$/));
 
 export const FindingIdSchema = z.enum([
   "rim_share_drop",
@@ -29,17 +33,17 @@ export type Provider = z.infer<typeof ProviderSchema>;
 // ---------- Manifest & index ----------
 
 export const ManifestSchema = z.object({
-  revision: z.string().min(1),
-  previousRevision: z.string().min(1).nullable(),
-  schemaVersion: z.number().int().positive(),
+  revision: z.string().check(z.minLength(1)),
+  previousRevision: z.nullable(z.string().check(z.minLength(1))),
+  schemaVersion: z.number().check(z.int(), z.positive()),
   checkedAt: z.iso.datetime(),
   latestGameDate: z.iso.date(),
   builtAt: z.iso.datetime(),
-  upstreamTag: z.string().min(1),
+  upstreamTag: z.string().check(z.minLength(1)),
   fileSha256: z.record(z.string(), Sha256),
   pendingGames: z.array(GameIdSchema),
   quarantinedGames: z.array(
-    z.object({ gameId: GameIdSchema, code: z.string().min(1), detail: z.string() }),
+    z.object({ gameId: GameIdSchema, code: z.string().check(z.minLength(1)), detail: z.string() }),
   ),
 });
 export type Manifest = z.infer<typeof ManifestSchema>;
@@ -52,14 +56,14 @@ export const GameIndexEntrySchema = z.object({
   finalScoreHome: Count,
   finalScoreAway: Count,
   collapseDetected: z.boolean(),
-  peakQ4Lead: z.number().int(),
+  peakQ4Lead: z.number().check(z.int()),
   findingCount: Count,
 });
 export type GameIndexEntry = z.infer<typeof GameIndexEntrySchema>;
 
 export const GameIndexSchema = z.object({
-  revision: z.string().min(1),
-  schemaVersion: z.number().int().positive(),
+  revision: z.string().check(z.minLength(1)),
+  schemaVersion: z.number().check(z.int(), z.positive()),
   games: z.array(GameIndexEntrySchema),
 });
 export type GameIndex = z.infer<typeof GameIndexSchema>;
@@ -87,28 +91,28 @@ export function stringifyRawSearch(search: Record<string, unknown>): string {
 }
 
 /** Strict positive-integer search param: rejects booleans, arrays, floats, signs, and leading zeros. */
-const PositiveIntSearchParam = z
-  .preprocess((val) => {
-    if (typeof val === "number") return Number.isSafeInteger(val) && val > 0 ? val : undefined;
-    if (typeof val === "string" && /^[1-9]\d*$/.test(val)) {
-      const n = Number(val);
-      return Number.isSafeInteger(n) ? n : undefined;
-    }
-    return undefined;
-  }, ActionNumberSchema.optional())
-  .catch(undefined);
+const PositiveIntSearchParam = z.catch(
+  z.pipe(
+    z.transform((val: unknown) => {
+      if (typeof val === "number") return Number.isSafeInteger(val) && val > 0 ? val : undefined;
+      if (typeof val === "string" && /^[1-9]\d*$/.test(val)) {
+        const n = Number(val);
+        return Number.isSafeInteger(n) ? n : undefined;
+      }
+      return undefined;
+    }),
+    z.optional(ActionNumberSchema),
+  ),
+  undefined,
+);
 
 /** TanStack Router `validateSearch`: malformed params degrade to safe defaults, never throw. */
 export const FilmRoomSearchSchema = z.object({
-  claim: FindingIdSchema.optional().catch(undefined),
+  claim: z.catch(z.optional(FindingIdSchema), undefined),
   play: PositiveIntSearchParam,
   /** `<startActionNumber>-<endActionNumber>`; resolved against the game in window.ts. */
-  range: z
-    .string()
-    .regex(/^\d+-\d+$/)
-    .optional()
-    .catch(undefined),
-  provider: ProviderSchema.catch("anthropic"),
+  range: z.catch(z.optional(z.string().check(z.regex(/^\d+-\d+$/))), undefined),
+  provider: z.catch(ProviderSchema, "anthropic"),
 });
 export type FilmRoomSearch = z.infer<typeof FilmRoomSearchSchema>;
 
@@ -125,12 +129,12 @@ export type ShotExplorerMetric = z.infer<typeof ShotExplorerMetricSchema>;
 
 /** TanStack Router `validateSearch`: malformed or repeated params degrade to safe defaults, never throw. */
 export const ShotExplorerSearchSchema = z.object({
-  scope: ShotExplorerScopeSchema.catch("league"),
-  team: Tricode.optional().catch(undefined),
+  scope: z.catch(ShotExplorerScopeSchema, "league"),
+  team: z.catch(z.optional(Tricode), undefined),
   player: PositiveIntSearchParam,
-  split: SeasonSplitSchema.catch("all"),
-  metric: ShotExplorerMetricSchema.catch("pps"),
-  minFga: PositiveIntSearchParam.pipe(z.number().max(100).optional()).catch(undefined),
+  split: z.catch(SeasonSplitSchema, "all"),
+  metric: z.catch(ShotExplorerMetricSchema, "pps"),
+  minFga: z.catch(z.pipe(PositiveIntSearchParam, z.optional(z.number().check(z.lte(100)))), undefined),
 });
 export type ShotExplorerSearch = z.infer<typeof ShotExplorerSearchSchema>;
 

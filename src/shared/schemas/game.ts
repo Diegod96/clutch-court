@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod/mini";
 import { ActionNumberSchema, Count, distinct, FindingIdSchema, GameIdSchema, ProviderSchema, TeamSchema } from "./core.js";
 
 // ---------- Enums ----------
@@ -31,14 +31,14 @@ export const AssistStatusSchema = z.enum(["resolved", "unresolved", "none"]);
 
 export const FoldedPlaySchema = z.object({
   actionNumber: ActionNumberSchema,
-  orderIndex: z.number().int(),
-  period: z.number().int().positive(),
+  orderIndex: z.number().check(z.int()),
+  period: z.number().check(z.int(), z.positive()),
   clock: z.string(),
-  secondsRemaining: z.number().nonnegative(),
-  teamId: z.number().int().nullable(),
-  location: z.enum(["h", "v"]).nullable(),
-  personId: z.number().int().nullable(),
-  playerName: z.string().nullable(),
+  secondsRemaining: z.number().check(z.nonnegative()),
+  teamId: z.nullable(z.number().check(z.int())),
+  location: z.nullable(z.enum(["h", "v"])),
+  personId: z.nullable(z.number().check(z.int())),
+  playerName: z.nullable(z.string()),
   description: z.string(),
   actionType: z.string(),
   subType: z.string(),
@@ -54,52 +54,52 @@ export const FoldedPlaySchema = z.object({
   postScoreHome: Count,
   postScoreAway: Count,
   /** Folded secondary STEAL/BLOCK annotation. */
-  stealPersonId: z.number().int().nullable(),
-  blockPersonId: z.number().int().nullable(),
-  secondaryDescription: z.string().nullable(),
+  stealPersonId: z.nullable(z.number().check(z.int())),
+  blockPersonId: z.nullable(z.number().check(z.int())),
+  secondaryDescription: z.nullable(z.string()),
   lineupConflict: z.boolean(),
 });
 export type FoldedPlay = z.infer<typeof FoldedPlaySchema>;
 
 export const BakedShotSchema = z.object({
   actionNumber: ActionNumberSchema,
-  orderIndex: z.number().int(),
-  period: z.number().int().positive(),
-  secondsRemaining: z.number().nonnegative(),
-  teamId: z.number().int(),
-  personId: z.number().int(),
+  orderIndex: z.number().check(z.int()),
+  period: z.number().check(z.int(), z.positive()),
+  secondsRemaining: z.number().check(z.nonnegative()),
+  teamId: z.number().check(z.int()),
+  personId: z.number().check(z.int()),
   playerName: z.string(),
   /** Tenths of a foot from the hoop at (0,0); null when upstream coordinates are missing. */
-  xLegacy: z.number().nullable(),
-  yLegacy: z.number().nullable(),
-  shotDistance: z.number().nullable(),
+  xLegacy: z.nullable(z.number()),
+  yLegacy: z.nullable(z.number()),
+  shotDistance: z.nullable(z.number()),
   shotValue: z.union([z.literal(2), z.literal(3)]),
   isMade: z.boolean(),
   zone: ShotZoneSchema,
   isHeave: z.boolean(),
   isAssisted: z.boolean(),
-  assistPersonId: z.number().int().nullable(),
+  assistPersonId: z.nullable(z.number().check(z.int())),
   assistStatus: AssistStatusSchema,
 });
 export type BakedShot = z.infer<typeof BakedShotSchema>;
 
 export const StintSchema = z.object({
-  teamId: z.number().int(),
-  period: z.number().int().positive(),
+  teamId: z.number().check(z.int()),
+  period: z.number().check(z.int(), z.positive()),
   /** Sorted 5-ID tuple `p1-p2-p3-p4-p5`. */
   lineupKey: z.string(),
-  playerIds: z.array(z.number().int()),
-  startOrderIndex: z.number().int(),
-  endOrderIndex: z.number().int(),
+  playerIds: z.array(z.number().check(z.int())),
+  startOrderIndex: z.number().check(z.int()),
+  endOrderIndex: z.number().check(z.int()),
   startActionNumber: ActionNumberSchema,
   endActionNumber: ActionNumberSchema,
   verified: z.boolean(),
-  quarantineReason: z.string().nullable(),
+  quarantineReason: z.nullable(z.string()),
   stintOffPoss: Count,
   stintDefPoss: Count,
-  stintPlusMinus: z.number().int(),
+  stintPlusMinus: z.number().check(z.int()),
   /** Per-100 on/off swing; null below the >= 8 possession denominators or when suppressed. */
-  onOffNet: z.number().nullable(),
+  onOffNet: z.nullable(z.number()),
   onOffPoss: Count,
   onDefPoss: Count,
   offOffPoss: Count,
@@ -115,22 +115,22 @@ const ActionSpanSchema = z.object({
 
 export const CollapseWindowSchema = z.object({
   metricVersion: z.literal("v1-T8"),
-  loserTeamId: z.number().int(),
-  q4OpenMargin: z.number().int(),
-  peakQ4Lead: z.number().int(),
-  peakGameLead: z.number().int(),
+  loserTeamId: z.number().check(z.int()),
+  q4OpenMargin: z.number().check(z.int()),
+  peakQ4Lead: z.number().check(z.int()),
+  peakGameLead: z.number().check(z.int()),
   collapseDetected: z.boolean(),
   /** Last occurrence of peakQ4Lead; null when it is the Q4 opening state or no collapse. */
-  peakActionNumber: ActionNumberSchema.nullable(),
+  peakActionNumber: z.nullable(ActionNumberSchema),
   /** Whole window; null when collapseDetected is false. */
-  window: ActionSpanSchema.nullable(),
+  window: z.nullable(ActionSpanSchema),
   /** Q4 regulation and each OT period, in game order. Empty when collapseDetected is false. */
-  periods: z.array(ActionSpanSchema.extend({ period: z.number().int().min(4) })),
+  periods: z.array(z.extend(ActionSpanSchema, { period: z.number().check(z.int(), z.gte(4)) })),
 });
 export type CollapseWindow = z.infer<typeof CollapseWindowSchema>;
 
 export const ClutchSplitSchema = z.object({
-  teamId: z.number().int(),
+  teamId: z.number().check(z.int()),
   segment: z.enum(["Q4", "OT"]),
   fga: Count,
   fgm: Count,
@@ -147,20 +147,20 @@ const RatioSchema = z.object({
   numerator: Count,
   denominator: Count,
   /** numerator / denominator; null when the denominator is 0. */
-  value: z.number().nullable(),
+  value: z.nullable(z.number()),
 });
 
 export const RateFindingMetricSchema = z.object({
   kind: z.literal("rate"),
   window: RatioSchema,
   baseline: RatioSchema,
-  delta: z.number().nullable(),
+  delta: z.nullable(z.number()),
 });
 
 export const StintSwingFindingMetricSchema = z.object({
   kind: z.literal("stint_swing"),
   /** Signed stint point differential (e.g., <= -6). */
-  plusMinus: z.number().int(),
+  plusMinus: z.number().check(z.int()),
   offPoss: Count,
   defPoss: Count,
 });
@@ -174,13 +174,13 @@ export type FindingMetric = z.infer<typeof FindingMetricSchema>;
 export const DossierFindingSchema = z
   .object({
     findingId: FindingIdSchema,
-    teamId: z.number().int(),
+    teamId: z.number().check(z.int()),
     metric: FindingMetricSchema,
-    window: ActionSpanSchema.extend({ label: z.string().min(1) }),
-    allowedTemplateIds: z.array(TemplateIdSchema).min(1),
-    eligibleActionNumbers: z.array(ActionNumberSchema).min(1),
+    window: z.extend(ActionSpanSchema, { label: z.string().check(z.minLength(1)) }),
+    allowedTemplateIds: z.array(TemplateIdSchema).check(z.minLength(1)),
+    eligibleActionNumbers: z.array(ActionNumberSchema).check(z.minLength(1)),
   })
-  .superRefine((f, ctx) => {
+  .check(z.superRefine((f, ctx) => {
     const wantsSwing = f.findingId === "lineup_stint_swing";
     if (wantsSwing !== (f.metric.kind === "stint_swing")) {
       ctx.addIssue({
@@ -191,16 +191,16 @@ export const DossierFindingSchema = z
           : `${f.findingId} must use metric.kind = "rate"`,
       });
     }
-  });
+  }));
 export type DossierFinding = z.infer<typeof DossierFindingSchema>;
 
 export const CollapseDossierSchema = z.object({
   gameId: GameIdSchema,
-  teamId: z.number().int(),
+  teamId: z.number().check(z.int()),
   metricVersion: z.literal("v1-T8"),
   findings: z
     .array(DossierFindingSchema)
-    .refine((fs) => new Set(fs.map((f) => f.findingId)).size === fs.length, "dossier findingIds must be unique"),
+    .check(z.refine((fs) => new Set(fs.map((f) => f.findingId)).size === fs.length, "dossier findingIds must be unique")),
 });
 export type CollapseDossier = z.infer<typeof CollapseDossierSchema>;
 
@@ -209,17 +209,15 @@ export const PublishedClaimSchema = z.object({
   templateId: TemplateIdSchema,
   exampleActionNumbers: z
     .array(ActionNumberSchema)
-    .min(1)
-    .max(3)
-    .refine(distinct, "exampleActionNumbers must be distinct"),
+    .check(z.minLength(1), z.maxLength(3), z.refine(distinct, "exampleActionNumbers must be distinct")),
 });
 export type PublishedClaim = z.infer<typeof PublishedClaimSchema>;
 
 const DiagnosisMeta = {
   provider: ProviderSchema,
-  modelId: z.string().min(1),
-  promptVersion: z.string().min(1).optional(),
-  fallbackReason: FallbackReasonSchema.nullable(),
+  modelId: z.string().check(z.minLength(1)),
+  promptVersion: z.optional(z.string().check(z.minLength(1))),
+  fallbackReason: z.nullable(FallbackReasonSchema),
   refusalAttempts: Count,
 };
 
@@ -228,14 +226,12 @@ export const PublishedDiagnosisSchema = z.discriminatedUnion("status", [
     status: z.literal("diagnosed"),
     claims: z
       .array(PublishedClaimSchema)
-      .min(1)
-      .max(4)
-      .refine((cs) => distinct(cs.map((c) => c.findingId)), "findingIds must be unique"),
+      .check(z.minLength(1), z.maxLength(4), z.refine((cs) => distinct(cs.map((c) => c.findingId)), "findingIds must be unique")),
     ...DiagnosisMeta,
   }),
   z.object({
     status: z.literal("insufficient_evidence"),
-    claims: z.array(PublishedClaimSchema).max(0),
+    claims: z.array(PublishedClaimSchema).check(z.maxLength(0)),
     ...DiagnosisMeta,
   }),
 ]);
@@ -245,7 +241,7 @@ export type PublishedDiagnosis = z.infer<typeof PublishedDiagnosisSchema>;
 
 export const GameBundleSchema = z
   .object({
-    schemaVersion: z.number().int().positive(),
+    schemaVersion: z.number().check(z.int(), z.positive()),
     gameId: GameIdSchema,
     gameDate: z.iso.date(),
     home: TeamSchema,
@@ -255,7 +251,7 @@ export const GameBundleSchema = z
     upstreamScoreDriftCount: Count,
     unresolvedAssistPlayerCount: Count,
     quarantinedPossCount: Count,
-    plays: z.array(FoldedPlaySchema).min(1),
+    plays: z.array(FoldedPlaySchema).check(z.minLength(1)),
     shots: z.array(BakedShotSchema),
     stints: z.array(StintSchema),
     collapseWindow: CollapseWindowSchema,
@@ -263,7 +259,7 @@ export const GameBundleSchema = z
     dossier: CollapseDossierSchema,
     diagnoses: z.array(PublishedDiagnosisSchema),
   })
-  .superRefine((bundle, ctx) => {
+  .check(z.superRefine((bundle, ctx) => {
     const playActions = new Set(bundle.plays.map((p) => p.actionNumber));
     const byId = new Map(bundle.dossier.findings.map((f) => [f.findingId, f]));
 
@@ -319,5 +315,5 @@ export const GameBundleSchema = z
         });
       });
     });
-  });
+  }));
 export type GameBundle = z.infer<typeof GameBundleSchema>;
