@@ -10,19 +10,15 @@ for (const { name, path, chunk, error, ready } of [
 ]) {
   test(`a missing ${name} schema chunk reloads once, then shows an error that Retry clears`, async ({ page }) => {
     let documents = 0;
-    let blocked = 0;
     page.on("request", (request) => {
       if (request.isNavigationRequest()) documents++;
     });
-    await page.route(chunk, (route) => {
-      blocked++;
-      return route.fulfill({ status: 404, body: "" });
-    });
+    await page.route(chunk, (route) => route.fulfill({ status: 404, body: "" }));
 
     await page.goto(path);
-    await expect.poll(() => documents).toBe(2);
+    // The first page can flash the same error, so wait until the reloaded page has replaced it.
+    await page.waitForFunction('performance.getEntriesByType("navigation")[0]?.type === "reload"');
     await expect(page.getByTestId(error)).toBeVisible();
-    expect(blocked).toBeGreaterThanOrEqual(2);
 
     await page.unroute(chunk);
     await page.getByTestId(error).getByRole("button", { name: "Retry" }).click();

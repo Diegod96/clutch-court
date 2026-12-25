@@ -195,6 +195,7 @@ describe("renderClaimFromDossier", () => {
   it.each([
     {
       findingId: "midrange_surge",
+      title: "Midrange surge",
       window: { numerator: 12, denominator: 26, value: 12 / 26 },
       baseline: { numerator: 18, denominator: 72, value: 18 / 72 },
       badge: "Midrange share 46.2% (12/26) vs 25.0% (18/72) · +21.2 pts",
@@ -208,17 +209,18 @@ describe("renderClaimFromDossier", () => {
     },
     {
       findingId: "turnover_spike",
+      title: "Turnover spike",
       window: { numerator: 9, denominator: 30, value: 9 / 30 },
-      baseline: { numerator: 12, denominator: 80, value: 12 / 80 },
-      badge: "TOV / poss 30.0% (9/30) vs 15.0% (12/80) · +15.0 pts",
+      baseline: { numerator: 10, denominator: 80, value: 10 / 80 },
+      badge: "TOV / poss 30.0% (9/30) vs 12.5% (10/80) · +17.5 pts",
       prose: {
         primary_driver:
-          "NOP gave the ball away: 9 turnovers on 30 possessions (30.0%) in the collapse window, up from 12 on 80 (15.0%) before it.",
-        compounding_factor: "Turnovers piled on: 9 in 30 possessions (30.0%) against 15.0% earlier, 15.0 points higher.",
-        turning_point: "Giveaways flipped the momentum: NOP turned it over on 30.0% of possessions (9/30) after the peak, compared with 15.0% before.",
+          "NOP gave the ball away: 9 turnovers on 30 possessions (30.0%) in the collapse window, up from 10 on 80 (12.5%) before it.",
+        compounding_factor: "Turnovers piled on: 9 in 30 possessions (30.0%) against 12.5% earlier, 17.5 points higher.",
+        turning_point: "Giveaways flipped the momentum: NOP turned it over on 30.0% of possessions (9/30) after the peak, compared with 12.5% before.",
       },
     },
-  ] as const)("renders exact $findingId wording in every template", ({ findingId, window, baseline, badge, prose }) => {
+  ] as const)("renders exact $findingId wording in every template", ({ findingId, title, window, baseline, badge, prose }) => {
     const rim = bundle.dossier.findings.find((f) => f.findingId === "rim_share_drop")!;
     const templateIds = ["primary_driver", "compounding_factor", "turning_point"] as const;
     const finding = {
@@ -230,6 +232,7 @@ describe("renderClaimFromDossier", () => {
     for (const templateId of templateIds) {
       const claim = { findingId, templateId, exampleActionNumbers: [534] };
       const rendered = renderClaimFromDossier(claim, { ...bundle.dossier, findings: [finding] }, bundle);
+      expect(rendered?.title).toBe(title);
       expect(rendered?.metricBadge).toBe(badge);
       expect(rendered?.prose.split(" Example: ")[0]).toBe(prose[templateId]);
     }
