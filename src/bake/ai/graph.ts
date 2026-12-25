@@ -1,6 +1,7 @@
 import { type BaseMessage, HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { END, START, StateGraph, StateSchema } from "@langchain/langgraph";
 import { z } from "zod";
+import { buildFallbackClaims, MAX_CLAIMS, MAX_EXAMPLE_ACTIONS, validateModelDiagnosis } from "../../shared/diagnosisClaims.js";
 import {
   CollapseDossierSchema,
   type CollapseDossier,
@@ -11,11 +12,10 @@ import {
   PublishedDiagnosisSchema,
 } from "../../shared/schemas.js";
 import { classifyProviderError, configureTracing, type StructuredDiagnosisRunner } from "./providers.js";
-import { buildFallbackClaims, MAX_CLAIMS, MAX_EXAMPLE_ACTIONS, validateModelDiagnosis } from "./validators.js";
 
 export const PROMPT_VERSION = "v1";
 export const DEFAULT_MAX_ATTEMPTS = 2;
-export const DEFAULT_TIMEOUT_MS = 20_000;
+const PROVIDER_TIMEOUT_MS = 20_000;
 
 type PlayText = Pick<FoldedPlay, "period" | "clock" | "description">;
 
@@ -87,7 +87,6 @@ export interface DiagnosisGraphOptions {
   playsByAction?: ReadonlyMap<number, PlayText>;
   promptVersion?: string;
   maxAttempts?: number;
-  timeoutMs?: number;
 }
 
 export function buildDiagnosisGraph({
@@ -95,7 +94,6 @@ export function buildDiagnosisGraph({
   playsByAction,
   promptVersion = PROMPT_VERSION,
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
 }: DiagnosisGraphOptions) {
   const publish = (state: State, claims: PublishedDiagnosis["claims"], fallbackReason: FallbackReason | null) =>
     PublishedDiagnosisSchema.parse({
@@ -112,7 +110,7 @@ export function buildDiagnosisGraph({
     .addNode("generate_claims", async (state) => {
       const attempts = state.attempts + 1;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(new Error(`provider timed out after ${timeoutMs}ms`)), timeoutMs);
+      const timer = setTimeout(() => controller.abort(new Error(`provider timed out after ${PROVIDER_TIMEOUT_MS}ms`)), PROVIDER_TIMEOUT_MS);
       try {
         const raw = await runner.invoke(buildMessages(state, playsByAction), { signal: controller.signal });
         const parsed = ModelDiagnosisSchema.safeParse(raw);

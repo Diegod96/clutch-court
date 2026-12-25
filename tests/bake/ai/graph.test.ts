@@ -1,13 +1,8 @@
 import { ModelRefusalError } from "@langchain/core/errors";
 import { describe, expect, it } from "vitest";
 import { buildDiagnosisGraph, diagnoseDossier } from "../../../src/bake/ai/graph.js";
-import { renderClaimText, renderDiagnosisText } from "../../../src/bake/ai/validators.js";
-import {
-  type FindingId,
-  PublishedDiagnosisSchema,
-  type TemplateId,
-} from "../../../src/shared/schemas.js";
-import { FINDINGS, makeDossier, messageText, PLAY_ACTIONS, PLAYS, queueRunner } from "./helpers.js";
+import { PublishedDiagnosisSchema } from "../../../src/shared/schemas.js";
+import { makeDossier, messageText, PLAY_ACTIONS, queueRunner } from "./helpers.js";
 
 const dossier = makeDossier();
 const claim = (findingId: string, templateId: string, exampleActionNumbers: number[]) => ({
@@ -203,51 +198,5 @@ describe("diagnoseDossier runner queue matrix", () => {
       if (prev === undefined) delete process.env.LANGCHAIN_TRACING_V2;
       else process.env.LANGCHAIN_TRACING_V2 = prev;
     }
-  });
-});
-
-describe("server-owned claim templates", () => {
-  const label = "the final 6:12 of Q4";
-  const CORE: Record<FindingId, string> = {
-    rim_share_drop: `Shots at the rim fell to 2/10 (20.0%) in ${label}, against 12/30 (40.0%) in Q1–Q3, a -20.0 point change`,
-    midrange_surge: `Midrange attempts rose to 6/10 (60.0%) in ${label}, against 6/30 (20.0%) earlier in the game, a +40.0 point change`,
-    three_point_cold_spell: `Three-point shooting went 1/8 (12.5%) in ${label}, against 9/24 (37.5%) earlier in the game, a -25.0 point change`,
-    turnover_spike: `Turnovers rose to 4/12 (33.3%) in ${label}, against 5/40 (12.5%) earlier in the game, a +20.8 point change`,
-    assist_rate_drop: `Assisted field goals fell to 1/5 (20.0%) in ${label}, against 14/20 (70.0%) earlier in the game, a -50.0 point change`,
-    lineup_stint_swing: `One lineup stint finished -9 over 10 offensive and 11 defensive possessions in ${label}`,
-  };
-  const FRAME: Record<TemplateId, string> = {
-    primary_driver: "Primary driver",
-    compounding_factor: "Compounding factor",
-    turning_point: "Turning point",
-  };
-
-  for (const finding of FINDINGS) {
-    for (const templateId of Object.keys(FRAME) as TemplateId[]) {
-      it(`${finding.findingId} × ${templateId}`, () => {
-        const actions = finding.eligibleActionNumbers.slice(0, 2);
-        const text = renderClaimText({ findingId: finding.findingId, templateId, exampleActionNumbers: actions }, finding);
-        const cites = actions.map((an) => `#${an}`).join("; ");
-        expect(text).toBe(`${FRAME[templateId]}: ${CORE[finding.findingId]}. Example plays: ${cites}.`);
-        expect(text.toLowerCase()).not.toMatch(/contested|wide open|lazy|choke/);
-      });
-    }
-  }
-
-  it("cites play descriptions from the bundle and renders a whole diagnosis", () => {
-    const playsByAction = new Map(PLAYS.map((p) => [p.actionNumber, p]));
-    const lines = renderDiagnosisText(
-      {
-        status: "diagnosed",
-        claims: [{ findingId: "assist_rate_drop", templateId: "turning_point", exampleActionNumbers: [112] }],
-        provider: "openai",
-        modelId: "m",
-        fallbackReason: null,
-        refusalAttempts: 0,
-      },
-      dossier,
-      playsByAction,
-    );
-    expect(lines).toEqual([`Turning point: ${CORE.assist_rate_drop}. Example plays: #112 (Q4 PT01M00.00S, Play 112).`]);
   });
 });

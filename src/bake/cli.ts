@@ -765,7 +765,7 @@ export async function runBake(options: BakeCliOptions): Promise<BakeRunResult> {
         const bundle = bundles[i] as GameBundle;
         const diagnoses: PublishedDiagnosis[] = [];
         for (const runner of runners) {
-          diagnoses.push((await diagnoseGameBundle(bundle, { runner, cache, budget, noAi: false })).diagnosis);
+          diagnoses.push((await diagnoseGameBundle(bundle, { runner, cache, budget })).diagnosis);
         }
         bundles[i] = GameBundleSchema.parse({ ...bundle, diagnoses });
       }
