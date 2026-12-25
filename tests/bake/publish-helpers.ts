@@ -117,6 +117,7 @@ function bakePristine(slates: readonly Slate[]): Promise<Pristine> {
       const parent = slates.length > 1 ? await bakePristine(slates.slice(0, -1)) : null;
       if (parent) await cp(parent.dir, dir, { recursive: true });
       const run = await bake(dir, [...slates.at(-1)!]);
+      expect(await readJson(join(dir, "manifest.json"))).toEqual(run.manifest);
       return { dir, runs: [...(parent?.runs ?? []), run], files: await snapshot(dir) };
     })();
     pristine.set(key, entry);
