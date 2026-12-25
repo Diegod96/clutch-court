@@ -3,9 +3,9 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests/e2e",
   timeout: 30_000,
-  // Serial: the rollback-skew spec starts its own ephemeral HTTP server (port 0) alongside the preview server.
-  fullyParallel: false,
-  workers: 1,
+  // Safe in parallel: the preview server is stateless, and rollback-skew starts its own server (port 0) in each worker.
+  fullyParallel: true,
+  workers: 2,
   retries: process.env.CI ? 1 : 0,
   use: {
     baseURL: "http://127.0.0.1:4173",

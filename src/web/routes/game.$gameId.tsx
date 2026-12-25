@@ -9,7 +9,7 @@ import type {
   Provider,
   PublishedClaim,
 } from "../../shared/schemas.js";
-import { stringifyRawSearch } from "../../shared/schemas.js";
+import { stringifyRawSearch } from "../../shared/schemas/core.js";
 import {
   defaultWindowForGame,
   expandRangeForCitation,

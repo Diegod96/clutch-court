@@ -1,15 +1,9 @@
-import {
-  type GameBundle,
-  GameBundleSchema,
-  type GameIndex,
-  GameIndexSchema,
-  type Manifest,
-  ManifestSchema,
-  type SeasonBaselines,
-  SeasonBaselinesSchema,
-  type TeamShotProfile,
-  TeamShotProfileSchema,
-} from "../../shared/schemas.js";
+import type { GameBundle, SeasonBaselines, TeamShotProfile } from "../../shared/schemas.js";
+import { type GameIndex, GameIndexSchema, type Manifest, ManifestSchema } from "../../shared/schemas/core.js";
+
+/** Kept out of the entry chunk. The router requests these next to the route chunks that need them. */
+export const loadGameSchemas = () => import("../../shared/schemas/game.js");
+export const loadSeasonSchemas = () => import("../../shared/schemas/season.js");
 
 export const APP_SCHEMA_VERSION = 1;
 export const MAX_SKEW_RETRIES = 3;
@@ -286,6 +280,8 @@ export class RevisionClient {
         if (superseded()) return null;
 
         if (!missing) {
+          const { GameBundleSchema } = await raceSignal(loadGameSchemas(), controller.signal);
+          if (superseded()) return null;
           const bundle = GameBundleSchema.parse(raw);
           if (bundle.gameId !== gameId) {
             throw new Error(`Game bundle id ${bundle.gameId} does not match requested ${gameId}`);
@@ -452,7 +448,7 @@ export class RevisionClient {
       if (err instanceof MissingResourceError) throw new BaselinesUnavailableError(revision);
       throw err;
     }
-    const data = this.parseBaselines(raw, revision);
+    const data = await this.parseBaselines(raw, revision, signal);
     if (this.getActiveRevision() === revision) this.cachedBaselines = { revision, data };
     return data;
   }
@@ -477,7 +473,7 @@ export class RevisionClient {
       }
 
       if (!missing) {
-        const data = this.parseBaselines(raw, revision);
+        const data = await this.parseBaselines(raw, revision);
         const current = this.getActiveRevision();
         if (current !== null && current !== revision) {
           if (switches >= this.maxSkewRetries) throw new SkewExhaustedError(switches);
@@ -504,7 +500,8 @@ export class RevisionClient {
     }
   }
 
-  private parseBaselines(raw: unknown, revision: string): SeasonBaselines {
+  private async parseBaselines(raw: unknown, revision: string, signal?: AbortSignal): Promise<SeasonBaselines> {
+    const { SeasonBaselinesSchema } = await raceSignal(loadSeasonSchemas(), signal);
     const data = SeasonBaselinesSchema.parse(raw);
     if (data.revision !== revision) throw new Error(`Baselines revision ${data.revision} does not match ${revision}`);
     if (data.schemaVersion !== APP_SCHEMA_VERSION) throw new SchemaMismatchError(data.schemaVersion, APP_SCHEMA_VERSION);
@@ -522,6 +519,7 @@ export class RevisionClient {
       if (err instanceof MissingResourceError) return null;
       throw err;
     }
+    const { TeamShotProfileSchema } = await raceSignal(loadSeasonSchemas(), signal);
     const profile = TeamShotProfileSchema.parse(raw);
     if (profile.revision !== revision || profile.tricode !== tricode) {
       throw new Error(`Team profile ${profile.tricode}@${profile.revision} does not match ${tricode}@${revision}`);
