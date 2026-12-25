@@ -49,11 +49,9 @@ export interface GameStatusRow {
   detail: string;
 }
 
-/** All `GameBundle` fields (diagnoses empty) plus bake diagnostics. `GameBundleSchema.parse()` strips the extras. */
+/** All `GameBundle` fields (diagnoses empty) plus a heave count that `GameBundleSchema.parse()` strips. */
 export interface BakedGameData extends GameBundle {
   excludedHeaveCount: number;
-  liveBallTovCount: number;
-  deadBallTovCount: number;
 }
 
 export interface DuckDbBakeResult {
@@ -288,10 +286,6 @@ export async function runDuckDbBake(
     }));
 
     const plays = groupBy(await rows(c, "SELECT * EXCLUDE (home_players, away_players) FROM folded_plays ORDER BY game_id, order_index"), toPlay);
-    const playRows = groupBy(
-      await rows(c, "SELECT game_id, order_index, team_id, is_turnover, steal_person_id FROM folded_plays WHERE is_turnover"),
-      (r) => r,
-    );
     const shots = groupBy(await rows(c, "SELECT * FROM baked_shots ORDER BY game_id, order_index"), toShot);
     const rosters = groupBy(await rows(c, "SELECT * FROM roster"), (r) => ({
       teamId: numOrNull(r.team_id),
@@ -394,12 +388,9 @@ export async function runDuckDbBake(
         dossier,
         diagnoses: [],
       });
-      const tovs = playRows.get(s.gameId) ?? [];
       games.push({
         ...bundle,
         excludedHeaveCount: num(m.excluded_heave_count),
-        liveBallTovCount: tovs.filter((r) => r.steal_person_id !== null).length,
-        deadBallTovCount: tovs.filter((r) => r.steal_person_id === null).length,
       });
     }
 

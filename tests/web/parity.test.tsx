@@ -190,6 +190,50 @@ describe("renderClaimFromDossier", () => {
       expect(rendered?.prose).toContain("15.4%");
     },
   );
+
+  // No committed game has these two findings, so their wording is pinned with made-up counts.
+  it.each([
+    {
+      findingId: "midrange_surge",
+      window: { numerator: 12, denominator: 26, value: 12 / 26 },
+      baseline: { numerator: 18, denominator: 72, value: 18 / 72 },
+      badge: "Midrange share 46.2% (12/26) vs 25.0% (18/72) · +21.2 pts",
+      prose: {
+        primary_driver:
+          "NOP settled for midrange: 46.2% of half-court attempts (12/26) were midrange jumpers in the collapse window, up from 25.0% (18/72), a 21.2-point surge.",
+        compounding_factor: "Midrange volume climbed to 46.2% (12/26) from 25.0% (18/72), 21.2 points more of the least efficient shot.",
+        turning_point:
+          "The offense tilted toward long twos: 12 of 26 half-court shots came from midrange (46.2%) once the lead peaked, against 25.0% before.",
+      },
+    },
+    {
+      findingId: "turnover_spike",
+      window: { numerator: 9, denominator: 30, value: 9 / 30 },
+      baseline: { numerator: 12, denominator: 80, value: 12 / 80 },
+      badge: "TOV / poss 30.0% (9/30) vs 15.0% (12/80) · +15.0 pts",
+      prose: {
+        primary_driver:
+          "NOP gave the ball away: 9 turnovers on 30 possessions (30.0%) in the collapse window, up from 12 on 80 (15.0%) before it.",
+        compounding_factor: "Turnovers piled on: 9 in 30 possessions (30.0%) against 15.0% earlier, 15.0 points higher.",
+        turning_point: "Giveaways flipped the momentum: NOP turned it over on 30.0% of possessions (9/30) after the peak, compared with 15.0% before.",
+      },
+    },
+  ] as const)("renders exact $findingId wording in every template", ({ findingId, window, baseline, badge, prose }) => {
+    const rim = bundle.dossier.findings.find((f) => f.findingId === "rim_share_drop")!;
+    const templateIds = ["primary_driver", "compounding_factor", "turning_point"] as const;
+    const finding = {
+      ...rim,
+      findingId,
+      allowedTemplateIds: [...templateIds],
+      metric: { kind: "rate" as const, window, baseline, delta: window.value - baseline.value },
+    };
+    for (const templateId of templateIds) {
+      const claim = { findingId, templateId, exampleActionNumbers: [534] };
+      const rendered = renderClaimFromDossier(claim, { ...bundle.dossier, findings: [finding] }, bundle);
+      expect(rendered?.metricBadge).toBe(badge);
+      expect(rendered?.prose.split(" Example: ")[0]).toBe(prose[templateId]);
+    }
+  });
 });
 
 // ---------- Component rendering ----------

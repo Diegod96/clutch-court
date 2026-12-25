@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { loadDiagnosisCache, saveDiagnosisCache } from "../../src/bake/ai/cache.js";
 import { BakeAbortError, type DiagnoseGameHook } from "../../src/bake/cli.js";
 import { GameBundleSchema, GameIndexSchema, SeasonBaselinesSchema } from "../../src/shared/schemas.js";
 import { BAKE_TIMEOUT, makeTempDir } from "./helpers.js";
@@ -14,6 +15,7 @@ import {
   CONTROL,
   dualRunners,
   FLAGSHIP,
+  gameBundle,
   publish,
   readJson,
   revisionsOnDisk,
@@ -478,5 +480,26 @@ describe("--prev-origin restore over loopback HTTP", { timeout: BAKE_TIMEOUT }, 
     expect(again.previousRevision).toBe(a.revision);
     expect(await snapshot(join(out, "revisions"))).toEqual(await snapshot(join(published, "revisions")));
     expect(existsSync(freshCache)).toBe(true);
+  });
+
+  it("an on-disk AI cache entry wins over the published diagnosis for the same game", async () => {
+    const out = await makeTempDir();
+    const aiCachePath = join(await makeTempDir(), "diagnoses.json");
+    const { revision } = await bake(out, [FLAGSHIP], { noAi: false, aiRunners: dualRunners(), aiCachePath });
+    const published = await gameBundle(out, revision, "0022600110");
+
+    // Same cache keys, but each claim now cites a different eligible play than the published bundle does.
+    const cache = await loadDiagnosisCache(aiCachePath);
+    const cited = published.dossier.findings[0]!.eligibleActionNumbers[1]!;
+    for (const entry of Object.values(cache)) entry.claims[0]!.exampleActionNumbers = [cited];
+    await saveDiagnosisCache(aiCachePath, cache);
+
+    const runners = dualRunners();
+    const again = await bake(out, [FLAGSHIP], { noAi: false, aiRunners: runners, aiCachePath });
+    expect(runners.map((x) => x.calls)).toEqual([0, 0]);
+    expect(again.previousRevision).toBe(revision);
+    const { diagnoses } = await gameBundle(out, again.revision, "0022600110");
+    expect(diagnoses.map((d) => d.claims[0]?.exampleActionNumbers)).toEqual([[cited], [cited]]);
+    expect(published.diagnoses.map((d) => d.claims[0]?.exampleActionNumbers)).not.toContainEqual([cited]);
   });
 });
