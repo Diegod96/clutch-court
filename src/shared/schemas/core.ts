@@ -92,14 +92,16 @@ export function stringifyRawSearch(search: Record<string, unknown>): string {
 /** Strict positive-integer search param: rejects booleans, arrays, floats, signs, and leading zeros. */
 const PositiveIntSearchParam = z.catch(
   z.pipe(
-    z.transform((val: unknown) => {
-      if (typeof val === "number") return Number.isSafeInteger(val) && val > 0 ? val : undefined;
-      if (typeof val === "string" && /^[1-9]\d*$/.test(val)) {
-        const n = Number(val);
-        return Number.isSafeInteger(n) ? n : undefined;
-      }
-      return undefined;
-    }),
+    z.optional(
+      z.transform((val: unknown) => {
+        if (typeof val === "number") return Number.isSafeInteger(val) && val > 0 ? val : undefined;
+        if (typeof val === "string" && /^[1-9]\d*$/.test(val)) {
+          const n = Number(val);
+          return Number.isSafeInteger(n) ? n : undefined;
+        }
+        return undefined;
+      }),
+    ),
     z.optional(ActionNumberSchema),
   ),
   undefined,
