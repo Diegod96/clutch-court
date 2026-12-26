@@ -966,7 +966,9 @@ export function parseBakeArgs(argv: readonly string[]): BakeCliOptions {
       bools.add(name);
     } else if (VALUE_FLAGS.has(name)) {
       const v = m[2] ?? argv[++i];
-      if (v === undefined || v === "") throw new BakeUsageError(`--${name} requires a value`);
+      if (v === undefined || v === "" || (m[2] === undefined && v.startsWith("--"))) {
+        throw new BakeUsageError(`--${name} requires a value`);
+      }
       values.set(name, v);
     } else {
       throw new BakeUsageError(`unknown flag: --${name}`);

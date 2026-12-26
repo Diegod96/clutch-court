@@ -114,6 +114,24 @@ describe("parseBakeArgs", () => {
   });
 
   it.each([
+    ["--out", "--no-ai"],
+    ["--ai-cache", "--no-ai"],
+    ["--allow-regressions", "--no-ai"],
+    ["--out", "--max-ai-calls=0"],
+  ])("rejects a missing value for %s before %s", (flag, next) => {
+    expect(() => parseBakeArgs(["--fixtures", flag, next])).toThrow(`${flag} requires a value`);
+  });
+
+  it("accepts option-shaped paths with equals and preserves a separate --no-ai", () => {
+    expect(parseBakeArgs(["--fixtures", "--out=--results", "--ai-cache", "cache.json", "--no-ai"])).toEqual({
+      mode: "fixtures",
+      noAi: true,
+      outDir: "--results",
+      aiCachePath: "cache.json",
+    });
+  });
+
+  it.each([
     ["--prev-manifest=local.json", "--prev-origin=https://example.test"],
     ["--prev-dir=backup", "--prev-origin=https://example.test"],
     ["--prev-manifest=local.json", "--prev-dir=backup"],
