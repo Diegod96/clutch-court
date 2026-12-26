@@ -119,13 +119,20 @@ export const stableStringify = (v: unknown) => JSON.stringify(canonical(v));
  */
 export function contentHash(games: readonly GameBundle[]): string {
   const sorted = [...games].sort((a, b) => a.gameId.localeCompare(b.gameId));
-  const payload = stableStringify({
-    schemaVersion: SCHEMA_VERSION,
-    baselineVersion: BASELINE_VERSION,
-    index: sorted.map(gameIndexEntry),
-    games: sorted,
+  // Preserve canonical key order and JSON punctuation without copying the whole season.
+  const hash = createHash("sha256");
+  hash.update(`{"baselineVersion":${stableStringify(BASELINE_VERSION)},"games":[`);
+  sorted.forEach((game, i) => {
+    if (i) hash.update(",");
+    hash.update(stableStringify(game));
   });
-  return createHash("sha256").update(payload).digest("hex").slice(0, 8);
+  hash.update('],"index":[');
+  sorted.forEach((game, i) => {
+    if (i) hash.update(",");
+    hash.update(stableStringify(gameIndexEntry(game)));
+  });
+  hash.update(`],"schemaVersion":${stableStringify(SCHEMA_VERSION)}}`);
+  return hash.digest("hex").slice(0, 8);
 }
 
 // ---------- Previous-revision sources ----------

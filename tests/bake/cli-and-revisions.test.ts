@@ -3,9 +3,11 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BakeAbortError, BakeUsageError, type DiagnoseGameHook, parseBakeArgs, runBake } from "../../src/bake/cli.js";
+import { BakeAbortError, BakeUsageError, contentHash, type DiagnoseGameHook, parseBakeArgs, runBake, stableStringify } from "../../src/bake/cli.js";
+import { gameIndexEntry, SCHEMA_VERSION } from "../../src/bake/duckdb.js";
 import { BakeSourceError, fetchLiveSources, RELEASE_API_BASE_URL, RELEASE_BASE_URL } from "../../src/bake/sources.js";
-import { type FindingId, GameBundleSchema, GameIndexSchema, type PublishedDiagnosis, SeasonBaselinesSchema } from "../../src/shared/schemas.js";
+import { BASELINE_VERSION } from "../../src/shared/hexbin.js";
+import { type FindingId, type GameBundle, GameBundleSchema, GameIndexSchema, type PublishedDiagnosis, SeasonBaselinesSchema } from "../../src/shared/schemas.js";
 import { BAKE_TIMEOUT, makeTempDir } from "./helpers.js";
 import {
   bake,
@@ -60,6 +62,36 @@ afterEach(() => {
   swap.to = null;
   renameFailure.when = null;
 });
+
+it("matches the original whole-season content hash for empty, single and shuffled diagnosed games", async () => {
+  const { dir, runs: [{ revision }] } = await publish([FLAGSHIP, CONTROL]);
+  const flagship = await gameBundle(dir, revision, "0022600110");
+  const control = await gameBundle(dir, revision, "0022600181");
+  const finding = flagship.dossier.findings[0]!;
+  const diagnosed: PublishedDiagnosis = {
+    status: "diagnosed",
+    claims: [{ findingId: finding.findingId, templateId: "primary_driver", exampleActionNumbers: [finding.eligibleActionNumbers[0]!] }],
+    provider: "anthropic",
+    modelId: 'Jokić "🏀"\\court\n次',
+    fallbackReason: null,
+    refusalAttempts: 0,
+  };
+  const withVersion = { ...flagship, diagnoses: [{ ...diagnosed, promptVersion: "v2" }] };
+  const reference = (games: GameBundle[]) => {
+    const sorted = [...games].sort((a, b) => a.gameId.localeCompare(b.gameId));
+    const payload = stableStringify({
+      schemaVersion: SCHEMA_VERSION,
+      baselineVersion: BASELINE_VERSION,
+      index: sorted.map(gameIndexEntry),
+      games: sorted,
+    });
+    return createHash("sha256").update(payload).digest("hex").slice(0, 8);
+  };
+  for (const games of [[], [flagship], [{ ...flagship, diagnoses: [diagnosed] }], [control, withVersion], [withVersion, control]]) {
+    const expected = reference(games);
+    expect(contentHash(games)).toBe(expected);
+  }
+}, BAKE_TIMEOUT);
 
 describe("parseBakeArgs", () => {
   it("parses boolean and value flags (space and = forms)", () => {
