@@ -325,11 +325,28 @@ const RawBoxscoreSchema = z.object({
 
 // ---------- Helpers ----------
 
+function isoClockSeconds(clock: string): number | null {
+  const m = /^PT(\d+)M(\d+(?:\.\d+)?)S$/.exec(clock);
+  if (!m) return null;
+  const seconds = Math.round((Number(m[1]) * 60 + Number(m[2])) * 100) / 100;
+  return Number.isFinite(seconds) ? seconds : null;
+}
+
+/** Validate the raw feeds before caching, without replacing them with stripped schema output. */
+export function validatedGameStatus(gameId: string, playbyplay: unknown, boxscore: unknown): number | null {
+  const box = RawBoxscoreSchema.safeParse(boxscore);
+  if (!box.success || box.data.game.gameId !== gameId) return null;
+  const pbp = RawPlayByPlaySchema.safeParse(playbyplay);
+  if (!pbp.success || pbp.data.game.gameId !== gameId) return null;
+  if (pbp.data.game.actions.some((action) => isoClockSeconds(action.clock) === null)) return null;
+  return box.data.game.gameStatus;
+}
+
 /** `"PT10M43.00S"` → 643, `"PT00M00.10S"` → 0.1. Throws on anything else. */
 export function parseIsoClockSeconds(clock: string): number {
-  const m = /^PT(\d+)M(\d+(?:\.\d+)?)S$/.exec(clock);
-  if (!m) throw new RangeError(`invalid ISO clock "${clock}"`);
-  return Math.round((Number(m[1]) * 60 + Number(m[2])) * 100) / 100;
+  const seconds = isoClockSeconds(clock);
+  if (seconds === null) throw new RangeError(`invalid ISO clock "${clock}"`);
+  return seconds;
 }
 
 /** 643 → `"10:43"`, 6.3 → `"0:06.3"`, 59.96 → `"1:00"`. */

@@ -1,4 +1,4 @@
-import { extractRecentScheduleGames, normalizeScoreboard } from "../shared/live.js";
+import { extractRecentScheduleGames, normalizeScoreboard, validatedGameStatus } from "../shared/live.js";
 
 // Cloudflare Worker: proxies cdn.nba.com live JSON for /api/live/* (run_worker_first) and leaves every
 // other path to the static-assets SPA. Never calls stats.nba.com. No AI runs on provisional live games.
@@ -49,18 +49,6 @@ async function fetchUpstream(fetcher: Fetcher, url: string): Promise<unknown> {
   return res.json();
 }
 
-function isValidGamePayloads(gameId: string, playbyplay: unknown, boxscore: unknown): boolean {
-  const pbpGame = (playbyplay as { game?: { gameId?: unknown; actions?: unknown } } | null)?.game;
-  const boxGame = (boxscore as { game?: { gameId?: unknown; homeTeam?: unknown; awayTeam?: unknown } } | null)?.game;
-  return (
-    pbpGame?.gameId === gameId &&
-    Array.isArray(pbpGame.actions) &&
-    boxGame?.gameId === gameId &&
-    Boolean(boxGame.homeTeam && typeof boxGame.homeTeam === "object") &&
-    Boolean(boxGame.awayTeam && typeof boxGame.awayTeam === "object")
-  );
-}
-
 const upstreamFailure = (err: unknown) =>
   json({ error: "upstream_unavailable", status: err instanceof UpstreamError ? err.status : null }, 502);
 
@@ -94,10 +82,10 @@ async function computeLiveApiResponse(pathname: string, fetcher: Fetcher): Promi
         fetchUpstream(fetcher, playByPlayUrl(gameId)),
         fetchUpstream(fetcher, boxscoreUrl(gameId)),
       ]);
-      if (!isValidGamePayloads(gameId, playbyplay, boxscore)) {
+      const status = validatedGameStatus(gameId, playbyplay, boxscore);
+      if (status === null) {
         return json({ error: "upstream_unavailable", status: 502 }, 502);
       }
-      const status = (boxscore as { game?: { gameStatus?: unknown } } | null)?.game?.gameStatus;
       const maxAge = status === 3 ? 300 : 10;
       return json({ playbyplay, boxscore, fetchedAt: new Date().toISOString() }, 200, `public, max-age=${maxAge}`);
     } catch (err) {
