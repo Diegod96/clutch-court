@@ -1,8 +1,10 @@
-import { useId, useMemo, useRef } from "react";
+import { useLayoutEffect, useId, useMemo, useRef } from "react";
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { FoldedPlay, GameBundle, Stint } from "../../shared/schemas.js";
 import { snapPointerEnd, snapPointerStart, stepHandleByClockGroup, stepHandleByEvent } from "../../shared/window.js";
 import { formatClock, formatPeriodLabel, formatSigned } from "../data/templates.js";
+import { clutchRule } from "../data/shotReference.js";
+import { moveChartFocus } from "./moveChartFocus.js";
 
 export type TimelinePreset = "full_q4" | "collapse" | "clutch";
 
@@ -16,6 +18,8 @@ export interface MarginStintTimelineProps {
   onSelectPlay: (actionNumber: number) => void;
   onSelectStint: (stintKey: string | null) => void;
   onApplyPreset: (preset: TimelinePreset) => void;
+  jump: number;
+  clutchActions: ReadonlySet<number>;
   activePreset: TimelinePreset | "custom";
 }
 
@@ -242,6 +246,22 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   const focusTricode = cw.loserTeamId === bundle.home.teamId ? bundle.home.tricode : bundle.away.tricode;
   const model = useMemo(() => buildModel(bundle), [bundle]);
   const svgRef = useRef<SVGSVGElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pillRef = useRef<SVGRectElement>(null);
+  // Only deliberate jumps and initial deep links move the local scrollport.
+  useLayoutEffect(() => {
+    const port = scrollRef.current;
+    const pill = pillRef.current;
+    if (!port || !pill || port.scrollWidth <= port.clientWidth) return;
+    const bounds = port.getBoundingClientRect();
+    const label = pill.getBoundingClientRect();
+    const handles = Array.from(port.querySelectorAll('[role="slider"]'), (el) => el.getBoundingClientRect());
+    const left = Math.min(label.left, ...handles.map((h) => h.left));
+    const right = Math.max(label.right, ...handles.map((h) => h.right));
+    const target = right - left + 16 <= port.clientWidth ? { left, right } : label;
+    const delta = Math.min(0, target.left - bounds.left - 8) || Math.max(0, target.right - bounds.right + 8);
+    if (delta) port.scrollLeft = Math.max(0, Math.min(port.scrollWidth - port.clientWidth, port.scrollLeft + delta));
+  }, [props.jump]);
   const dragRef = useRef<{ handle: Handle; left: number; width: number } | null>(null);
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const clipAbove = `cc-above-${uid}`;
@@ -262,15 +282,20 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
     return out;
   }, [model, plays, citedActionNumbers]);
 
+  const hasOT = !!model?.periods.some((span) => span.period > 4);
+  const markerStop = markers.find((m) => m.play.actionNumber === activePlayActionNumber) ?? markers[0];
+  const markerLabel = (play: FoldedPlay) => `${playValueText(play)} · ${play.description}` +
+    (activePreset === "clutch" && !props.clutchActions.has(play.actionNumber) ? " · Context only" : "");
   const header = (
     <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-base font-semibold text-zinc-100" title="Score margin and 5-man stints share one time axis">
-        Q4 Margin · {focusTricode} Stints
+        {hasOT ? "Q4 + OT" : "Q4"} Margin · {focusTricode} Stints
       </h2>
       <div className="segmented flex-wrap" role="group" aria-label="Window presets">
         {activePreset === "custom" && <span className="w-full px-1 text-xs text-zinc-300 sm:w-auto sm:self-center">Custom window</span>}
         {PRESETS.map(({ preset, label, testId }) => {
-          const unavailable = preset === "collapse" && !cw.collapseDetected;
+          const unavailable = !model || (preset === "collapse" && !cw.collapseDetected) ||
+            (preset === "clutch" && !props.clutchActions.size);
           const on = activePreset === preset;
           return (
             <button
@@ -279,15 +304,20 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
               data-testid={testId}
               aria-pressed={on}
               disabled={unavailable}
-              hidden={unavailable}
+              hidden={preset === "collapse" && unavailable}
               onClick={() => onApplyPreset(preset)}
               className="segment"
             >
-              {label}
+              {preset === "full_q4" && hasOT ? "Q4 + OT" : label}
             </button>
           );
         })}
       </div>
+      <p className="w-full text-xs text-zinc-300">
+        Clutch · {clutchRule}
+        {!props.clutchActions.size && " No plays qualified."}
+        {activePreset === "clutch" && ` ${props.clutchActions.size} of ${range[1] - range[0] + 1} plays qualify. The timeline and list include intervening plays for context.`}
+      </p>
     </header>
   );
 
@@ -468,13 +498,13 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
   let needle: JSX.Element | null = null;
   if (activePlay && activeIdx !== undefined && activeIdx >= tlStart) {
     const nx = xAtIdx(activeIdx);
-    const text = `#${activePlay.actionNumber} · ${formatClock(activePlay.secondsRemaining)}`;
+    const text = playValueText(activePlay);
     const pw = text.length * 6.4 + 12;
     const px = Math.max(L, Math.min(W - R - pw, nx - pw / 2));
     needle = (
       <g pointerEvents="none" data-testid="timeline-needle">
         <line x1={nx} x2={nx} y1={PILL_Y + 14} y2={axisY} className="stroke-zinc-100" strokeWidth={1.25} strokeDasharray="4 3" />
-        <rect x={px} y={PILL_Y} width={pw} height={15} rx={4} className="fill-zinc-100" />
+        <rect ref={pillRef} x={px} y={PILL_Y} width={pw} height={15} rx={4} className="fill-zinc-100" />
         <text x={px + pw / 2} y={PILL_Y + 11} textAnchor="middle" className="fill-zinc-950 font-mono text-[10.5px] font-semibold">
           {text}
         </text>
@@ -482,19 +512,26 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
     );
   }
 
+  const stintLabel = (bar: StintBar) => {
+    const s = bar.stint;
+    const play = plays[model.idxByAction.get(s.startActionNumber) ?? -1];
+    const names = s.playerIds.map((id) => model.playerNames.get(id) ?? "Unknown player");
+    return `${play ? playValueText(play) : formatPeriodLabel(s.period)} · ${bar.label} · ${names.join(", ")}`;
+  };
   const selectedBar = selectedStintKey === null ? undefined : model.stintBars.find((b) => b.key === selectedStintKey);
 
   return (
     <section className="card min-w-0 p-3 sm:p-4">
       {header}
-      <div data-testid="timeline-scroll" className="scrollbar-thin overflow-x-auto">
+      <div ref={scrollRef} data-testid="timeline-scroll" className="scrollbar-thin overflow-x-auto">
         <div className="min-w-[760px] md:min-w-0">
+        {/* Even the global 0.01ms reduced-motion transition leaves old SVG bounds during layout measurement. */}
         <svg
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}
           role="group"
           aria-label={`${focusTricode} score margin and lineup stints, fourth quarter and overtime`}
-          className="block h-auto w-full select-none"
+          className="block h-auto w-full select-none [&_*]:transition-none"
         >
           <defs>
             <pattern id="cc-stint-hatch" width={6} height={6} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -543,7 +580,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
             <g pointerEvents="none" data-testid="clutch-bracket">
               <path d={`M${clutchX0} ${BRACKET_Y + 6} V${BRACKET_Y} H${clutchX1} V${BRACKET_Y + 6}`} className="fill-none stroke-sky-400/70" strokeWidth={1.25} />
               <text x={clutchX0 + 4} y={BRACKET_Y - 4} className="fill-sky-400 text-[10px]">
-                Clutch 5:00–0:00
+                Final 5 minutes
               </text>
             </g>
           )}
@@ -565,41 +602,54 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
           )}
 
           {/* Key-play markers */}
-          {markers.map(({ play, idx, kind, isCited }) => {
-            const cx = xAtIdx(idx);
-            const cy = y(margins[idx] ?? 0);
-            const isActive = play.actionNumber === activePlayActionNumber;
-            return (
-              <g
-                key={play.actionNumber}
-                data-testid={`timeline-marker-${play.actionNumber}`}
-                className="cursor-pointer"
-                onClick={() => onSelectPlay(play.actionNumber)}
-              >
-                <title>{`${playValueText(play)} · ${kind === "tov" ? "Turnover" : kind === "miss" ? "Missed FG" : "Cited play"}`}</title>
-                {isCited && <circle cx={cx} cy={cy} r={8} className="fill-none stroke-amber-400" strokeWidth={1.75} />}
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={isActive ? 5.5 : 4}
-                  className={
-                    kind === "tov"
-                      ? "fill-rose-500 stroke-zinc-950"
-                      : kind === "miss"
-                        ? "fill-zinc-950 stroke-rose-400"
-                        : "fill-amber-400 stroke-zinc-950"
-                  }
-                  strokeWidth={1.5}
-                />
-                {kind === "tov" && (
-                  <text x={cx} y={cy - 9} textAnchor="middle" className="fill-zinc-400 text-[8.5px] font-semibold">
-                    TOV
-                  </text>
-                )}
-                <circle cx={cx} cy={cy} r={10} fill="transparent" />
-              </g>
-            );
-          })}
+          <g role="group" aria-label="Key plays. Use arrow keys to browse and Enter or Space to select.">
+            {markers.map(({ play, idx, kind, isCited }) => {
+              const cx = xAtIdx(idx);
+              const cy = y(margins[idx] ?? 0);
+              const isActive = play.actionNumber === activePlayActionNumber;
+              return (
+                <g
+                  key={play.actionNumber}
+                  data-testid={`timeline-marker-${play.actionNumber}`}
+                  role="button"
+                  aria-label={markerLabel(play)}
+                  opacity={activePreset === "clutch" && !props.clutchActions.has(play.actionNumber) && !isActive ? 0.55 : 1}
+                  aria-pressed={isActive}
+                  tabIndex={markerStop?.play === play ? 0 : -1}
+                  className="cursor-pointer focus-visible:outline-sky-300"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      onSelectPlay(play.actionNumber);
+                    } else moveChartFocus(event);
+                  }}
+                  onClick={() => onSelectPlay(play.actionNumber)}
+                >
+                  <title>{markerLabel(play)}</title>
+                  {isCited && <circle cx={cx} cy={cy} r={8} className="fill-none stroke-amber-400" strokeWidth={1.75} />}
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={isActive ? 5.5 : 4}
+                    className={
+                      kind === "tov"
+                        ? "fill-rose-500 stroke-zinc-950"
+                        : kind === "miss"
+                          ? "fill-zinc-950 stroke-rose-400"
+                          : "fill-amber-400 stroke-zinc-950"
+                    }
+                    strokeWidth={1.5}
+                  />
+                  {kind === "tov" && (
+                    <text x={cx} y={cy - 9} textAnchor="middle" className="fill-zinc-400 text-[8.5px] font-semibold">
+                      TOV
+                    </text>
+                  )}
+                  <circle cx={cx} cy={cy} r={10} fill="transparent" />
+                </g>
+              );
+            })}
+          </g>
 
           {/* Stint Gantt */}
           <g>
@@ -640,7 +690,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
                   role="button"
                   tabIndex={0}
                   aria-pressed={selected}
-                  aria-label={quarantined ? `Unverified lineup gap, ${s.lineupKey}` : `Stint ${s.lineupKey}, ${bar.label}`}
+                  aria-label={stintLabel(bar)}
                   data-stint-key={bar.key}
                   data-testid={quarantined ? "quarantined-stint" : "stint-bar"}
                   data-quarantined={quarantined ? "true" : undefined}
@@ -653,7 +703,7 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
                     }
                   }}
                 >
-                  <title>{quarantined ? `⚠ Unverified lineup gap · ${s.quarantineReason ?? "lineup conflict"}` : `${s.lineupKey} · ${bar.label}`}</title>
+                  <title>{quarantined ? `⚠ Unverified lineup gap · ${s.quarantineReason ?? "lineup conflict"}` : stintLabel(bar)}</title>
                   <rect
                     x={bar.x0}
                     y={ry}
@@ -713,6 +763,31 @@ export function MarginStintTimeline(props: MarginStintTimelineProps): JSX.Elemen
         Swipe timeline →
       </p>
 
+      <div className="flex flex-wrap gap-x-4 text-sm">
+        {model.stintBars.length > 0 && <details className="min-w-0">
+          <summary className="cursor-pointer py-3 text-amber-300">Browse lineups ({model.stintBars.length})</summary>
+          <div className="max-h-60 overflow-y-auto">
+            {model.stintBars.map((bar) => (
+              <button type="button" key={bar.key} onClick={() => onSelectStint(bar.key)} aria-pressed={bar === selectedBar}
+                className="block min-h-11 w-full border-t border-zinc-700 px-2 py-2 text-left aria-pressed:bg-sky-500/15">
+                {stintLabel(bar)}
+              </button>
+            ))}
+          </div>
+        </details>}
+        {markers.length > 0 && <details className="min-w-0">
+          <summary className="cursor-pointer py-3 text-amber-300">Browse key plays ({markers.length})</summary>
+          <div className="max-h-60 overflow-y-auto">
+            {markers.map(({ play }) => (
+              <button type="button" key={play.actionNumber} onClick={() => onSelectPlay(play.actionNumber)}
+                aria-pressed={play.actionNumber === activePlayActionNumber}
+                className="block min-h-11 w-full border-t border-zinc-700 px-2 py-2 text-left aria-pressed:bg-sky-500/15">
+                {markerLabel(play)}
+              </button>
+            ))}
+          </div>
+        </details>}
+      </div>
       <div data-testid="stint-detail" className="mt-2 min-h-5 text-xs text-zinc-300">
         {selectedBar ? (
           <StintDetail bar={selectedBar} playerNames={model.playerNames} onClose={() => onSelectStint(null)} />
@@ -745,7 +820,7 @@ function StintDetail(props: { bar: StintBar; playerNames: Map<number, string>; o
             +/− <b className={s.stintPlusMinus < 0 ? "text-amber-400" : s.stintPlusMinus > 0 ? "text-sky-400" : "text-zinc-100"}>{formatSigned(s.stintPlusMinus, 0)}</b>
           </span>
           <span>
-            On/Off per 100 <b className="text-zinc-100">{s.onOffNet !== null ? formatSigned(s.onOffNet, 1) : "— (small sample)"}</b>
+            On/Off per 100 <b className="text-zinc-100">{s.onOffNet !== null ? formatSigned(s.onOffNet, 1) : "Unavailable"}</b>
           </span>
         </>
       ) : (

@@ -206,6 +206,29 @@ describe("RevisionClient.loadIndex", () => {
     await expect(client(f.fn).loadIndex()).rejects.toThrow("GET /manifest.json failed with HTTP 503");
   });
 
+  it("only reloads once across incompatible boots until a healthy commit", async () => {
+    const reload = vi.spyOn(window.location, "reload").mockImplementation(() => {});
+    let version = APP_SCHEMA_VERSION + 1;
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a", version)),
+      [indexUrl("rev-a")]: () => json(indexFor("rev-a")),
+    });
+    const boot = () => new RevisionClient({ fetchFn: f.fn }).loadIndex();
+    try {
+      await expect(boot()).rejects.toBeInstanceOf(SchemaMismatchError);
+      await expect(boot()).rejects.toBeInstanceOf(SchemaMismatchError);
+      expect(reload).toHaveBeenCalledTimes(1);
+      version = APP_SCHEMA_VERSION;
+      await boot();
+      version++;
+      await expect(boot()).rejects.toBeInstanceOf(SchemaMismatchError);
+      expect(reload).toHaveBeenCalledTimes(2);
+    } finally {
+      reload.mockRestore();
+      window.sessionStorage.clear();
+    }
+  });
+
   it("calls onSchemaMismatch and throws SchemaMismatchError on a manifest schema bump", async () => {
     const onSchemaMismatch = vi.fn();
     const f = fakeFetch({ "/manifest.json": () => json(manifestFor("rev-a", APP_SCHEMA_VERSION + 1)) });
@@ -643,6 +666,14 @@ describe("RevisionClient.loadTeamProfiles", () => {
     ...extra,
   });
 
+  it("rejects a correct tricode with another numeric team ID before caching", async () => {
+    const f = fakeFetch({
+      "/manifest.json": () => json(manifestFor("rev-a")),
+      ...seasonRoutes("rev-a", { [tUrl("rev-a", "DEN")]: () => json({ ...teamFor("rev-a", "DEN"), teamId: 42 }) }),
+    });
+    await expect(client(f.fn).loadTeamProfile("DEN")).rejects.toThrow("team ID");
+  });
+
   it("fetches every tricode of a traded player concurrently (deduped) and caches them", async () => {
     const f = fakeFetch({ "/manifest.json": () => json(manifestFor("rev-a")), ...seasonRoutes("rev-a") });
     const c = client(f.fn);
@@ -844,6 +875,15 @@ describe("attachPreloadErrorHandler", () => {
     win.dispatchEvent(event);
     return event;
   };
+
+  it.each(["getItem", "setItem"] as const)("leaves preload errors uncanceled if storage %s throws", (method) => {
+    const { win, reload } = fakeWindow();
+    Object.defineProperty(win, "sessionStorage", { value: { getItem: () => null, [method]: () => { throw new Error("blocked"); } } });
+    const detach = attachPreloadErrorHandler(win);
+    expect(fire(win).defaultPrevented).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+    detach();
+  });
 
   it("reloads once and ignores a second preload error inside the cooldown window", () => {
     const { win, reload } = fakeWindow();

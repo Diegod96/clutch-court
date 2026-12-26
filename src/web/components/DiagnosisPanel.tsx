@@ -59,20 +59,12 @@ function ClaimList(props: ClaimListProps): JSX.Element {
             key={claim.findingId}
             data-testid={`claim-card-${claim.findingId}`}
             data-active={isActive ? "true" : undefined}
-            tabIndex={0}
-            aria-current={isActive ? "true" : undefined}
-            onClick={() => onSelectClaim(claim.findingId)}
-            onKeyDown={(e) => {
-              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                e.preventDefault();
-                onSelectClaim(claim.findingId);
-              }
-            }}
-            className={`cursor-pointer rounded-md border p-2.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`rounded-md border p-2.5 transition-colors ${
               isActive ? "border-amber-400 bg-amber-500/5" : "border-zinc-800 bg-zinc-950 hover:border-zinc-600"
             }`}
           >
-            <div className="flex flex-wrap items-center gap-2">
+            <button type="button" aria-pressed={isActive} onClick={() => onSelectClaim(claim.findingId)}
+              className="flex min-h-11 w-full flex-wrap items-center gap-2 rounded text-left hover:underline">
               <span
                 className={`flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
                   isActive ? "bg-amber-400 text-zinc-950" : "bg-zinc-800 text-zinc-300"
@@ -86,15 +78,9 @@ function ClaimList(props: ClaimListProps): JSX.Element {
                   {rendered.templateBadge}
                 </span>
               )}
-            </div>
+            </button>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <span
-                title="Metric computed deterministically in the bake"
-                className="rounded bg-sky-500/15 px-1.5 text-[10px] font-bold tracking-wider text-sky-400"
-              >
-                SERVER
-              </span>
-              <span className="font-mono text-xs text-zinc-200">{rendered.metricBadge}</span>
+              <span data-testid="finding-metric" className="font-mono text-xs text-zinc-200">{rendered.metricBadge}</span>
               <span className="text-[10px] text-zinc-500">{rendered.scopeLabel}</span>
               <span className="flex w-full flex-wrap items-center gap-1.5">
                 <span className="mr-1 text-xs text-zinc-300">Cited plays</span>
@@ -108,11 +94,7 @@ function ClaimList(props: ClaimListProps): JSX.Element {
                       title="Evidence play"
                       aria-label={`Show cited play #${an}`}
                       aria-pressed={on}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectCitation(claim.findingId, an);
-                      }}
-                      onKeyDown={(e) => e.stopPropagation()}
+                      onClick={() => onSelectCitation(claim.findingId, an)}
                       className={`min-h-10 rounded-md border px-2 font-mono text-xs transition-colors sm:min-h-8 focus-visible:outline-2 focus-visible:outline-sky-400 ${
                         on
                           ? "border-amber-400 bg-amber-400 text-zinc-950"
@@ -125,7 +107,10 @@ function ClaimList(props: ClaimListProps): JSX.Element {
                 })}
               </span>
             </div>
-            <p className="mt-2 text-[13px] leading-relaxed text-zinc-300">{rendered.prose}</p>
+            <details className="mt-2 text-[13px] leading-relaxed text-zinc-300">
+              <summary className="cursor-pointer">Explanation and example</summary>
+              <p>{rendered.prose}</p>
+            </details>
             {isActive && play && rendered.exampleActionNumbers.includes(play.actionNumber) && (
               <p data-testid="active-citation" aria-live="polite" className="mt-2 border-t border-zinc-700 pt-2 text-[13px]">
                 <b className="text-amber-300">#{play.actionNumber} · {formatPeriodLabel(play.period)} {formatClock(play.secondsRemaining)}</b>{" "}
@@ -255,7 +240,7 @@ export function DiagnosisPanel(props: DiagnosisPanelProps): JSX.Element {
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-2 text-[11px] text-zinc-400">
           <span>
             <span className="font-bold text-emerald-400">✓</span>
-            {" Play citations verified against the Collapse Dossier"}
+            {" Stats calculated from game data. Cited plays checked against the play-by-play."}
           </span>
           {!scripted && activeDiagnosis?.fallbackReason === null && (
             <span className="font-mono text-zinc-500">

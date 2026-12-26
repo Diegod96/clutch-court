@@ -108,6 +108,11 @@ export function ShotDietSlope(props: ShotDietSlopeProps): JSX.Element {
         <h2 className="text-base font-semibold text-zinc-100">Shot Diet · share of FGA</h2>
         <span className="text-xs text-zinc-400">Q1–Q3 → {activeWindowLabel}</span>
       </header>
+      <ul className="sr-only" aria-label="Shot diet by zone, Q1–Q3 then selected window">
+        {HALF_COURT_ZONES.map((zone) => (
+          <li key={zone}>{ZONE_LABELS[zone].name} · {columnLabel(q1Summary, zone, q1Small)} to {columnLabel(winSummary, zone, winSmall)}</li>
+        ))}
+      </ul>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Shot diet slope chart, Q1–Q3 versus ${activeWindowLabel}`} className="block h-auto w-full">
         {[X_LEFT, X_RIGHT].map((x) => (
           <line key={x} x1={x} x2={x} y1={TOP - 6} y2={BOTTOM + 4} className="stroke-zinc-700" strokeWidth={1} />
@@ -146,8 +151,7 @@ export function ShotDietSlope(props: ShotDietSlopeProps): JSX.Element {
       </svg>
       {(q1Small || winSmall) && (
         <p data-testid="slope-small-sample-note" className="mt-1 text-[11px] text-amber-400/90">
-          Counts only (&lt; {SMALL_SAMPLE_FGA} FGA) in {q1Small && winSmall ? "both columns" : q1Small ? "the Q1–Q3 column" : "the active window column"}{" "}
-         . Showing makes and attempts.
+          Counts only (&lt; {SMALL_SAMPLE_FGA} FGA) in {q1Small && winSmall ? "both columns" : q1Small ? "the Q1–Q3 column" : "the active window column"}. Showing makes and attempts.
         </p>
       )}
     </section>

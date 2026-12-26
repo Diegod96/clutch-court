@@ -104,7 +104,7 @@ for (const width of [320, 375]) {
     });
     await page.goto("/");
     const status = page.getByRole("status");
-    await expect(status).toHaveText("Showing 369 of 369 games");
+    await expect(status).toHaveText("369 matches · first 30");
     const start = page.getByLabel("Start date");
     const end = page.getByLabel("End date");
     const sort = page.getByLabel("Sort games");
@@ -119,7 +119,7 @@ for (const width of [320, 375]) {
         await sort.selectOption(order);
       }
       await expect(sort).toHaveValue(order);
-      await expect(status).toHaveText("Showing 369 of 369 games");
+      await expect(status).toHaveText("369 matches · first 30");
       for (const field of [start, end, sort]) {
         // Native controls can clip text internally without increasing scrollWidth.
         const { actual, intrinsic } = await field.evaluate((el) => {

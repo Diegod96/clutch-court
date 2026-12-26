@@ -5,6 +5,7 @@ import { formatClock, formatPeriodLabel } from "../data/templates.js";
 
 export interface PlayListProps {
   plays: readonly FoldedPlay[];
+  clutchActions?: ReadonlySet<number>;
   homeTricode: string;
   awayTricode: string;
   activePlayActionNumber: number | null;
@@ -30,14 +31,6 @@ function actionBadge(play: FoldedPlay): Badge {
   return { label: "Event", className: "border-zinc-700 bg-zinc-900 text-zinc-400" };
 }
 
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  const tag = target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (target instanceof HTMLElement && target.isContentEditable) return true;
-  return target.closest('[role="slider"]') !== null;
-}
-
 export function PlayList(props: PlayListProps): JSX.Element {
   const { plays, homeTricode, awayTricode, activePlayActionNumber, citedActionNumbers, onSelectPlay } = props;
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -53,26 +46,6 @@ export function PlayList(props: PlayListProps): JSX.Element {
     if (next && next.actionNumber !== activePlayActionNumber) onSelectPlay(next.actionNumber);
   };
 
-  // Latest step closure for the global listener, so the listener binds once.
-  const stepRef = useRef(step);
-  stepRef.current = step;
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.key === "j") {
-        e.preventDefault();
-        stepRef.current(1);
-      } else if (e.key === "k") {
-        e.preventDefault();
-        stepRef.current(-1);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   useEffect(() => {
     if (activePlayActionNumber === null) return;
     const list = listRef.current;
@@ -86,13 +59,17 @@ export function PlayList(props: PlayListProps): JSX.Element {
     } else if (elRect.bottom > listRect.bottom) {
       list.scrollTop += elRect.bottom - listRect.bottom;
     }
-  }, [activePlayActionNumber]);
+  }, [activePlayActionNumber, plays]);
 
   return (
-    <section className="card flex min-h-0 flex-col">
+    <section className="card flex min-h-0 flex-col" onKeyDown={(e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || (e.key !== "j" && e.key !== "k")) return;
+      e.preventDefault();
+      step(e.key === "j" ? 1 : -1);
+    }}>
       <header className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2">
         <h2 className="text-base font-semibold text-zinc-100">
-          Plays <span className="font-normal text-zinc-400">· {plays.length} in window</span>
+          Plays <span className="font-normal text-zinc-400">· {plays.length} in window{props.clutchActions && ` · ${props.clutchActions.size} clutch`}</span>
         </h2>
         <div className="flex items-center gap-1">
           <button
@@ -161,6 +138,9 @@ export function PlayList(props: PlayListProps): JSX.Element {
                 <span className={`rounded border px-1.5 text-[10px] font-semibold uppercase tracking-wide ${badge.className}`}>
                   {badge.label}
                 </span>
+                {props.clutchActions && <span className="text-zinc-300">
+                  {props.clutchActions.has(play.actionNumber) ? "Clutch" : "Context"}
+                </span>}
                 {isCited && (
                   <span className="rounded bg-amber-500/15 px-1 text-[10px] font-semibold text-amber-400" title="Cited by a claim">
                     cited

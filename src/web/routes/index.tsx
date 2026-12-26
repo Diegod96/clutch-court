@@ -83,9 +83,8 @@ function GameRow({ game, maxLead, filters }: { game: GameIndexEntry; maxLead: nu
       params={{ gameId: game.gameId }}
       state={{ explorerFilters: filters }}
       data-testid={`game-row-${game.gameId}`}
-      className={`group ${gameGrid} relative px-3 py-4 transition-colors hover:bg-zinc-800/70 focus-visible:z-10 focus-visible:-outline-offset-2 sm:px-5 md:py-5 ${collapse ? "bg-amber-500/5" : ""}`}
+      className={`group ${gameGrid} relative px-3 py-4 transition-colors hover:bg-zinc-800/70 focus-visible:z-10 focus-visible:-outline-offset-2 sm:px-5 md:py-5`}
     >
-      {collapse && <span className="absolute inset-y-0 left-0 w-1 bg-amber-400" />}
       <time className="col-start-1 row-start-1 w-fit text-xs text-zinc-400 lg:text-sm" dateTime={game.gameDate}>{gameDateLabel(game.gameDate)}</time>
       <span className="col-span-2 row-start-2 text-[26px] md:col-span-1 md:row-auto md:text-2xl lg:text-3xl">
         <FinalScore game={game} />
@@ -120,6 +119,7 @@ export function CollapseExplorerPage() {
   const { filter = "all", team, from, to, sort } = filters;
   const navigate = routeApi.useNavigate();
   const [state, setState] = useState<LoadState>({ status: "loading" });
+  const [expanded, setExpanded] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
@@ -195,13 +195,9 @@ export function CollapseExplorerPage() {
             A team collapses when it leads by <strong className="font-semibold text-amber-300">8+ points</strong> in Q4 and loses.
           </p>
         </div>
-        <div className="hidden items-center gap-6 sm:flex">
-          <div className="border-r border-zinc-700 pr-6">
-            <div className="stat-label">Games</div>
-            <div className="font-display text-4xl font-bold">{games.length}</div>
-          </div>
+        <div className="hidden items-center sm:flex">
           <div>
-            <div className="stat-label">Q4 collapses</div>
+            <div className="stat-label">Q4 collapses · all games</div>
             <div className="font-display text-4xl font-bold text-amber-400">{collapseCount}</div>
           </div>
         </div>
@@ -269,7 +265,9 @@ export function CollapseExplorerPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-x-2">
         <p role="status" className="text-xs text-zinc-300 sm:text-sm">
-          <span className="max-[360px]:sr-only">Showing </span>{visible.length} of {games.length} games
+          {visible.length > 30 && !expanded
+            ? `${visible.length} matches · first 30`
+            : <><span className="max-[360px]:sr-only">Showing </span>{visible.length} of {games.length} games</>}
         </p>
         <label className="flex items-center gap-2 text-sm">
           <span className="hidden text-zinc-400 sm:inline">Sort by</span>
@@ -299,13 +297,20 @@ export function CollapseExplorerPage() {
           <div aria-hidden="true" className={`${gameGrid} stat-label hidden bg-zinc-800/40 px-5 py-3 md:grid`}>
             <span>Date</span><span>Final score</span><span>Largest Q4 lead lost</span><span>Result</span><span className="w-24" />
           </div>
-          {visible.map((game) => (
+          {(expanded ? visible : visible.slice(0, 30)).map((game) => (
             <GameRow key={game.gameId} game={game} maxLead={maxLead} filters={filters} />
           ))}
+          {visible.length > 30 && (
+            <button className="min-h-11 w-full text-sm font-semibold text-amber-300" type="button"
+              aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+              {expanded ? "Show first 30" : `Show all ${visible.length} games`}
+            </button>
+          )}
         </div>
       )}
       <p data-testid="revision-meta" className="text-xs text-zinc-500">
-        Latest game {gameDateLabel(manifest.latestGameDate)} · <span className="inline-block font-mono">rev {manifest.revision}</span>
+        {manifest.upstreamTag.startsWith("fixtures:") && "Fixture sample · "}
+        {games.length > 0 && <>Latest game {gameDateLabel(manifest.latestGameDate)} · </>}<span className="inline-block font-mono">rev {manifest.revision}</span>
       </p>
     </div>
   );

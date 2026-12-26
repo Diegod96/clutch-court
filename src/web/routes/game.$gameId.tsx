@@ -1,13 +1,13 @@
 import { getRouteApi, Link, useLocation } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
-  BakedShot,
   FindingId,
   FoldedPlay,
   GameBundle,
   Manifest,
   Provider,
   PublishedClaim,
+  SeasonBaselines,
 } from "../../shared/schemas.js";
 import { stringifyRawSearch } from "../../shared/schemas/core.js";
 import {
@@ -26,7 +26,8 @@ import { PlayList } from "../components/PlayList.js";
 import { ShotDietSlope } from "../components/ShotDietSlope.js";
 import { getDiagnosisView } from "../data/diagnosis.js";
 import { GameNotFoundError, SkewExhaustedError } from "../data/revisionClient.js";
-import type { HalfCourtZone } from "../data/templates.js";
+import { shotReference } from "../data/shotReference.js";
+import { formatClock, formatPeriodLabel } from "../data/templates.js";
 import { useRevisionClient } from "../router.js";
 
 const routeApi = getRouteApi("/game/$gameId");
@@ -36,7 +37,7 @@ type ActivePreset = WindowPreset | "custom";
 
 type LoadState =
   | { status: "loading" }
-  | { status: "ready"; bundle: GameBundle; manifest: Manifest; leagueZoneFg: Record<HalfCourtZone, number> | undefined }
+  | { status: "ready"; bundle: GameBundle; manifest: Manifest; reference: SeasonBaselines | null }
   | { status: "not_found"; gameId: string; revision: string }
   | { status: "error"; message: string; skew: boolean };
 
@@ -67,32 +68,27 @@ function collapseRange(bundle: GameBundle): IdxRange | null {
   return s === -1 || e === -1 ? null : [Math.min(s, e), Math.max(s, e)];
 }
 
-function clutchRange(plays: Plays): IdxRange | null {
-  const isClutch = (p: FoldedPlay) =>
-    p.period === 4 && p.secondsRemaining <= 300 && Math.abs(p.preScoreHome - p.preScoreAway) <= 5;
-  const first = plays.findIndex(isClutch);
-  if (first === -1) return null;
-  return [first, plays.findLastIndex(isClutch)];
+// Match the pre-action rule in seasonShots and Live. The brush spans intervening plays too.
+export function isFilmClutch(p: FoldedPlay) {
+  return p.period >= 4 && p.secondsRemaining <= 300 && Math.abs(p.preScoreHome - p.preScoreAway) <= 5;
 }
 
-const periodLabel = (period: number) => (period <= 4 ? `Q${period}` : `OT${period - 4}`);
-
-function clockLabel(secondsRemaining: number): string {
-  const total = Math.max(0, Math.floor(secondsRemaining));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+export function clutchRange(plays: Plays): IdxRange | null {
+  const first = plays.findIndex(isFilmClutch);
+  return first === -1 ? null : [first, plays.findLastIndex(isFilmClutch)];
 }
 
 function rangeLabel(plays: Plays, range: IdxRange): string {
   const a = plays[range[0]];
   const b = plays[range[1]];
   if (!a || !b) return "";
-  return `${periodLabel(a.period)} ${clockLabel(a.secondsRemaining)} – ${periodLabel(b.period)} ${clockLabel(b.secondsRemaining)}`;
+  return `${formatPeriodLabel(a.period)} ${formatClock(a.secondsRemaining)} – ${formatPeriodLabel(b.period)} ${formatClock(b.secondsRemaining)}`;
 }
 
 const PRESET_LABELS: Record<WindowPreset, string> = {
   full_q4: "Full Q4",
   collapse: "Collapse Window",
-  clutch: "Clutch (≤5:00, ±5)",
+  clutch: "Clutch · qualifying plays only",
 };
 
 // ---------- Page ----------
@@ -122,8 +118,8 @@ export function FilmRoomPage() {
       void client.loadGame(gameId, { signal }).then(async (result) => {
         if (!result || signal.aborted || result.manifest.revision !== request.revision) return;
         const baselines = await client.loadBaselines({ signal, recoverSkew: false }).catch(() => null);
-        const leagueZoneFg = baselines?.revision === result.manifest.revision ? baselines.leagueZonePriors : undefined;
-        save({ status: "ready", bundle: result.bundle, manifest: result.manifest, leagueZoneFg });
+        const reference = baselines?.revision === result.manifest.revision && baselines.gameCount > 0 ? baselines : null;
+        save({ status: "ready", bundle: result.bundle, manifest: result.manifest, reference });
       }).catch((err: unknown) => {
         if (err instanceof GameNotFoundError) {
           if (err.revision === request.revision) save({ status: "not_found", gameId: err.gameId, revision: err.revision });
@@ -155,8 +151,10 @@ export function FilmRoomPage() {
 
   if (state.status === "loading") {
     return (
-      <div className="card p-6 text-sm text-zinc-400" data-testid="film-room-loading">
+      <div role="status" className="grid gap-4 text-sm text-zinc-300" data-testid="film-room-loading">
         Loading game <span className="font-mono">{gameId}</span>…
+        <div aria-hidden="true" className="h-16 w-72 max-w-full rounded bg-zinc-800" />
+        <div aria-hidden="true" className="card min-h-72" />
       </div>
     );
   }
@@ -208,7 +206,7 @@ export function FilmRoomPage() {
       key={state.bundle.gameId}
       bundle={state.bundle}
       manifest={state.manifest}
-      leagueZoneFg={state.leagueZoneFg}
+      reference={state.reference}
     />
   );
 }
@@ -249,11 +247,11 @@ function SharePlay({ url, search }: { url: string; search: string }) {
 function FilmRoom({
   bundle,
   manifest,
-  leagueZoneFg,
+  reference,
 }: {
   bundle: GameBundle;
   manifest: Manifest;
-  leagueZoneFg: Record<HalfCourtZone, number> | undefined;
+  reference: SeasonBaselines | null;
 }) {
   const search = routeApi.useSearch();
   const explorerFilters = useLocation({ select: (location) => location.state.explorerFilters });
@@ -261,6 +259,8 @@ function FilmRoom({
   const [expandedNotice, setExpandedNotice] = useState<string | null>(null);
   const [selectedStintKey, setSelectedStintKey] = useState<string | null>(null);
   const { plays } = bundle;
+  const [jump, setJump] = useState(0);
+  const hasOT = plays.some((p) => p.period > 4);
 
   const defaultRange = useMemo(
     () => defaultWindowForGame(plays, bundle.collapseWindow),
@@ -284,7 +284,8 @@ function FilmRoom({
     [plays, activeRange],
   );
   const visiblePlayActions = useMemo(() => new Set(windowPlays.map((p) => p.actionNumber)), [windowPlays]);
-  const activeWindowShots = useMemo(
+  const clutchActions = useMemo(() => new Set(plays.filter(isFilmClutch).map((p) => p.actionNumber)), [plays]);
+  const windowShots = useMemo(
     () => bundle.shots.filter((s) => s.teamId === focusTeamId && visiblePlayActions.has(s.actionNumber)),
     [bundle.shots, visiblePlayActions, focusTeamId],
   );
@@ -310,24 +311,32 @@ function FilmRoom({
   const activePlayActionNumber: number | null =
     requestedPlay ?? preferredCitation ?? visibleCitation(visibleClaim) ?? windowPlays[0]?.actionNumber ?? null;
 
-  const shotActions = useMemo(() => new Set(bundle.shots.map((s: BakedShot) => s.actionNumber)), [bundle.shots]);
-  const activePlayIsNonShot = activePlayActionNumber !== null && !shotActions.has(activePlayActionNumber);
-
-  const activePreset: ActivePreset = sameRange(activeRange, presets.full_q4)
-    ? "full_q4"
-    : sameRange(activeRange, presets.collapse)
-      ? "collapse"
+  const activePlay = windowPlays.find((p) => p.actionNumber === activePlayActionNumber);
+  const opponent = activePlay?.teamId === bundle.home.teamId ? bundle.home : activePlay?.teamId === bundle.away.teamId ? bundle.away : null;
+  const activePreset: ActivePreset = sameRange(activeRange, presets.collapse)
+    ? "collapse"
+    : sameRange(activeRange, presets.full_q4)
+      ? "full_q4"
       : sameRange(activeRange, presets.clutch)
         ? "clutch"
         : "custom";
-  const windowLabel = `${activePreset === "custom" ? "Custom Window" : PRESET_LABELS[activePreset]} · ${rangeLabel(plays, activeRange)}`;
+  const clutch = activePreset === "clutch";
+  const activeWindowShots = useMemo(
+    () => clutch ? windowShots.filter((s) => clutchActions.has(s.actionNumber)) : windowShots,
+    [clutch, windowShots, clutchActions],
+  );
+  const presetLabel = activePreset === "custom" ? "Custom Window"
+    : activePreset === "full_q4" && hasOT ? "Q4 + OT" : PRESET_LABELS[activePreset];
+  const windowLabel = `${presetLabel} · ${rangeLabel(plays, activeRange)}`;
   const brushDiffersFromScope = !sameRange(activeRange, diagnosisScope);
 
   // ---------- URL-backed handlers ----------
 
   const updateSearch = useCallback(
-    (patch: { claim?: FindingId; play?: number; range?: string; provider?: Provider }) => {
-      void navigate({ search: (prev) => ({ ...prev, ...patch }), state: true, replace: true, resetScroll: false });
+    (patch: { claim?: FindingId; play?: number; range?: string; provider?: Provider }, reveal = true) => {
+      void navigate({ search: (prev) => ({ ...prev, ...patch }), state: true, replace: true, resetScroll: false }).then(() => {
+        if (reveal) setJump((n) => n + 1);
+      });
     },
     [navigate],
   );
@@ -347,7 +356,7 @@ function FilmRoom({
 
   const onRangeChange = (next: IdxRange) => {
     setExpandedNotice(null);
-    updateSearch({ range: rangeParam(next) });
+    updateSearch({ range: rangeParam(next) }, false);
   };
 
   const onSelectPlay = (actionNumber: number) => selectWithExpansion(actionNumber, { claim: effectiveClaim });
@@ -361,7 +370,7 @@ function FilmRoom({
   const onSelectCitation = (findingId: FindingId, actionNumber: number) =>
     selectWithExpansion(actionNumber, { claim: findingId });
 
-  const onProviderChange = (next: Provider) => updateSearch({ provider: next });
+  const onProviderChange = (next: Provider) => updateSearch({ provider: next }, false);
 
   const onResetToScope = () => {
     setExpandedNotice(null);
@@ -404,7 +413,7 @@ function FilmRoom({
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="stat-label">Film Room · {gameDateLabel(bundle.gameDate)}</div>
+            <div className="stat-label">Film Room · {gameDateLabel(bundle.gameDate)}{manifest.upstreamTag.startsWith("fixtures:") && " · Sample game"}</div>
             <h1 data-testid="matchup-pill" className="page-title mt-1 flex flex-wrap items-baseline gap-2 max-sm:text-[32px]">
               <FinalScore game={bundle} /> <span className="font-sans text-xs font-semibold text-zinc-400">(FINAL)</span>
             </h1>
@@ -446,27 +455,33 @@ function FilmRoom({
         onSelectStint={setSelectedStintKey}
         onApplyPreset={onApplyPreset}
         activePreset={activePreset}
+        jump={jump}
+        clutchActions={clutchActions}
       />
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         <div id="Shots" tabIndex={-1} className="grid gap-4">
           <HalfCourtSvg
-            shots={activeWindowShots}
+            shots={windowShots}
+            clutchActions={clutch ? clutchActions : undefined}
+            activePlay={activePlay}
+            opponentTricode={opponent?.teamId !== focusTeamId ? opponent?.tricode : undefined}
+            baselineLabel={reference ? shotReference(reference, manifest) : undefined}
+            referenceZones={reference?.league.all.zones}
             focusTeamTricode={focusTricode}
             windowLabel={windowLabel}
             activePlayActionNumber={activePlayActionNumber}
             citedActionNumbers={citedActionNumbers}
             onSelectPlay={onSelectPlay}
-            activePlayIsNonShot={activePlayIsNonShot}
-            leagueZoneFg={leagueZoneFg}
+            leagueZoneFg={reference?.leagueZonePriors}
           />
-          {leagueZoneFg && (
+          {reference && (
             <Link
               to="/shots"
-              search={{ scope: "team", team: focusTricode, split: "q4", metric: "pps" }}
+              search={{ scope: "team", team: focusTricode, split: clutch ? "clutch" : "q4", metric: "pps" }}
               className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-700 px-3 py-2 text-center text-sm font-semibold text-amber-300 hover:bg-zinc-800"
             >
-              Explore {focusTricode} fourth-quarter shots this season →
+              Explore {focusTricode} {clutch ? "clutch" : "fourth-quarter"} shots →
             </Link>
           )}
           <ShotDietSlope
@@ -494,6 +509,7 @@ function FilmRoom({
           <div id="Plays" tabIndex={-1}>
             <PlayList
               plays={windowPlays}
+              clutchActions={clutch ? clutchActions : undefined}
               homeTricode={bundle.home.tricode}
               awayTricode={bundle.away.tricode}
               activePlayActionNumber={activePlayActionNumber}

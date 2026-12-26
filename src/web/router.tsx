@@ -91,6 +91,31 @@ function PrimaryNav() {
 
 const footerLink = "underline decoration-zinc-700 underline-offset-2 hover:text-zinc-300 hover:decoration-zinc-400";
 
+export function LiveSkeleton() {
+  return (
+    <div data-testid="live-loading" role="status" aria-label="Loading live games" className="flex flex-col gap-3">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="card h-20" />
+        ))}
+      </div>
+      <div className="card h-64" />
+      <span className="sr-only">Loading live games…</span>
+    </div>
+  );
+}
+
+export function ShotSkeleton() {
+  return (
+    <div data-testid="shot-explorer-loading" role="status" className="grid gap-4 text-sm text-zinc-300">
+      Loading season shot profiles…
+      <div aria-hidden="true" className="card h-56 sm:h-28" />
+      <div aria-hidden="true" className="card h-24" />
+      <div aria-hidden="true" className="card min-h-80" />
+    </div>
+  );
+}
+
 /** Shown while a lazy route chunk loads (after `defaultPendingMs`, so cached transitions don't flicker). */
 function RoutePending() {
   return (
@@ -247,6 +272,7 @@ export function createAppRouter(client: RevisionClient = defaultRevisionClient, 
   const shotsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/shots",
+    pendingComponent: ShotSkeleton,
     // Input typed as Partial so plain `/shots` links need no search params; malformed values degrade to defaults.
     validateSearch: (raw: Partial<ShotExplorerSearch> & SearchSchemaInput) => parseShotExplorerSearch(raw),
     component: lazyRouteComponent(() => withSchemas(import("./routes/shots.js"), loadSeasonSchemas()), "ShotExplorerPage"),
@@ -255,6 +281,7 @@ export function createAppRouter(client: RevisionClient = defaultRevisionClient, 
   const liveRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/live",
+    pendingComponent: LiveSkeleton,
     validateSearch: (raw: LiveSearch & SearchSchemaInput) => parseLiveSearch(raw),
     component: lazyRouteComponent(() => import("./routes/live.js"), "LiveTonightPage"),
   });

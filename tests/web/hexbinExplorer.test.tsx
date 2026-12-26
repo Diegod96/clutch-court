@@ -4,8 +4,8 @@ import { resolve } from "node:path";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { evaluateHexBin, hexBinKey, mergeZoneSplits } from "../../src/shared/hexbin.js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { evaluateHexBin, mergeZoneSplits } from "../../src/shared/hexbin.js";
 import {
   type BakedShot,
   type GameBundle,
@@ -171,7 +171,7 @@ function expectInspector(el: HTMLElement, bin: HexBinRecord) {
   expect(byTestId(el, "inspector-raw-pps")?.textContent).toBe(ev.rawPps.toFixed(3));
   expect(byTestId(el, "inspector-expected-pps")?.textContent).toBe(ev.expectedPps.toFixed(3));
   expect(byTestId(el, "inspector-delta-pps")?.textContent).toBe(formatSigned(ev.shrunkDeltaPps, 3));
-  expect(byTestId(el, "inspector-delta-efg")?.textContent).toBe(`${formatSigned(ev.shrunkDeltaEfg * 100, 1)}%`);
+  expect(byTestId(el, "inspector-delta-efg")?.textContent).toBe(`${formatSigned(ev.shrunkDeltaEfg * 100, 1)} pp`);
   expect(byTestId(el, "inspector-weight")?.textContent).toBe(
     `${formatPct(ev.shrinkageWeight, 0)} sample · ${formatPct(1 - ev.shrinkageWeight, 0)} prior`,
   );
@@ -186,6 +186,44 @@ const rgb = (color: string | null) => {
 // ---------- Shot Explorer ----------
 
 describe("ShotExplorerPage (committed fixtures)", () => {
+  it.each([true, false])("only shows a latest game date when the unfiltered index has games (empty %s)", async (empty) => {
+    const index = readJson(resolve(REV_DIR, "index.json")) as { games: unknown[] };
+    const client = new RevisionClient({ fetchFn: publicFetch({
+      [`/revisions/${REVISION}/index.json`]: { status: 200, body: empty ? { ...index, games: [] } : index },
+    }) });
+    const router = createAppRouter(client, createMemoryHistory({ initialEntries: ["/?team=BOS"] }));
+    const el = await mount(<RouterProvider router={router} />);
+    await until(() => byTestId(el, "revision-meta") !== null, "index loaded");
+    expect(byTestId(el, "revision-meta")?.textContent?.includes("Latest game")).toBe(!empty);
+    expect(byTestId(el, "revision-meta")?.textContent).toContain(REVISION);
+    expect(el.textContent).toContain(empty ? "No games are available" : "No games match");
+  });
+
+  it("cancels transient pointer previews on mark exit and filtering", async () => {
+    const { el } = await renderShots("/shots");
+    const [a, b] = hexes(el);
+    await click(a!);
+    const pointer = (type: string) => act(async () => { b!.dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await pointer("mouseover");
+      await act(async () => vi.advanceTimersByTimeAsync(299));
+      expect(byTestId(el, "hex-preview")?.textContent).toContain("Pinned");
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(byTestId(el, "hex-preview")?.textContent).toContain("FGA");
+      await pointer("mouseout");
+      expect(byTestId(el, "hex-preview")?.textContent).toContain("Pinned");
+      await pointer("mouseover");
+      expect(byTestId(el, "hex-preview")?.textContent).toContain("FGA");
+      await pointer("mouseout");
+    } finally {
+      vi.useRealTimers();
+    }
+    await click(byTestId(el, "split-clutch"));
+    await expectView(el, baselines.league.clutch);
+    expect(byTestId(el, "inspector-empty")).not.toBeNull();
+  });
+
   it("leaves modified arrow shortcuts to the browser while plain arrows move chart focus", async () => {
     const { el } = await renderShots("/shots");
     const marks = hexes(el);
@@ -221,6 +259,7 @@ describe("ShotExplorerPage (committed fixtures)", () => {
     expect(byTestId(el, "footer-github-link")?.getAttribute("href")).toBe("https://github.com/Diegod96/clutch-court");
     await expectView(el, baselines.league.all);
     expect(byTestId(el, "kpi-total-fga")?.textContent).toBe("715");
+    expect(el.textContent).toContain("Fixture sample (includes synthetic data) · 4 games through 2026-12-02 · all periods");
     expect(byTestId(el, "team-collapse-links")).toBeNull();
     expect(byTestId(el, "inspector-empty")).not.toBeNull();
     expect(byTestId(el, "hex-color-legend")?.textContent).toContain("+0.25 ΔPPS");
@@ -249,7 +288,7 @@ describe("ShotExplorerPage (committed fixtures)", () => {
     await click(byTestId(el, "split-all"));
     await expectView(el, DEN.splits.all);
     await click(byTestId(el, "metric-efg"));
-    await until(() => byTestId(el, "hex-color-legend")?.textContent?.includes("+12.5% ΔeFG%") === true, "eFG legend");
+    await until(() => byTestId(el, "hex-color-legend")?.textContent?.includes("+12.5 pp ΔeFG%") === true, "eFG legend");
     expect(searchOf(router)).toMatchObject({ metric: "efg" });
 
     await click(byTestId(el, "min-fga-2"));
@@ -301,9 +340,55 @@ describe("ShotExplorerPage (committed fixtures)", () => {
     expect(searchOf(router)).toMatchObject({ scope: "player", player: 1627750 });
     const murray = DEN.players.find((p) => p.personId === 1627750)!;
     await expectView(el, murray.splits.all);
+    expect(document.activeElement).toBe(byTestId(el, "view-title"));
+    await click(Array.from(el.querySelectorAll("button")).find((b) => b.textContent?.includes("Change player"))!);
+    expect(document.activeElement).toBe(byTestId(el, "player-search"));
+    expect((document.activeElement as HTMLInputElement).value).toBe("murr");
     await click(byTestId(el, "split-q4"));
     await expectView(el, murray.splits.q4);
     expect(byTestId(el, "traded-badge")).toBeNull();
+  });
+
+  it("clears an incompatible player across Team mode and reconciles a conflicting URL", async () => {
+    const { el, router } = await renderShots("/shots?scope=player&team=DEN&player=1627750&minFga=3");
+    await click(byTestId(el, "scope-team"));
+    await selectValue(el.querySelector("select"), "HOU");
+    await click(byTestId(el, "scope-player"));
+    expect(searchOf(router).player).toBeUndefined();
+    const top = [...HOU.players].sort((a, b) => b.splits.all.totalFga - a.splits.all.totalFga || a.personId - b.personId)[0]!;
+    await expectView(el, top.splits.all, 3);
+    expect(byTestId(el, "min-fga-3")?.getAttribute("aria-pressed")).toBe("true");
+    expect(byTestId(el, `player-option-${top.personId}`)?.getAttribute("aria-selected")).toBe("true");
+    await act(async () => { await router.navigate({ to: "/shots", search: { scope: "player", team: "HOU", player: 1627750 } }); });
+    await until(() => searchOf(router).player === undefined, "conflicting player removed");
+    await expectView(el, top.splits.all);
+  });
+
+  it("keeps pinned details while previewing a different hex and clears preview first", async () => {
+    const { el } = await renderShots("/shots");
+    const [a, b] = hexes(el);
+    await click(a!);
+    const pinned = byTestId(el, "inspector-mode")?.textContent;
+    await act(async () => b!.focus());
+    expect(byTestId(el, "inspector-mode")?.textContent).toBe(pinned);
+    expect(byTestId(el, "hex-preview")?.textContent).toContain("FGA");
+    await key(b!, "Escape");
+    expect(a!.getAttribute("aria-pressed")).toBe("true");
+    await key(b!, "Escape");
+    expect(a!.getAttribute("aria-pressed")).toBe("false");
+    const rows = el.querySelectorAll("details button[data-hex]");
+    expect(rows).toHaveLength(hexes(el).length);
+    await click(rows[1]!);
+    expect(b!.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("withholds a partial traded profile if one team omits the player", async () => {
+    const players = baselines.players.map((p) => p.personId === 1627750 ? { ...p, teamTricodes: ["DEN", "HOU"] } : p);
+    const { el } = await renderShots("/shots?scope=player&player=1627750", {
+      [baselinesPath]: { status: 200, body: { ...baselines, players } },
+    });
+    await until(() => byTestId(el, "team-profile-empty") !== null, "missing player split");
+    expect(byTestId(el, "shot-summary-kpis")).toBeNull();
   });
 
   it("merges a traded player's team files with mergeZoneSplits (DEN + HOU)", async () => {
@@ -312,7 +397,7 @@ describe("ShotExplorerPage (committed fixtures)", () => {
       ...baselines,
       players: baselines.players.map((p) => (p.personId === 1627750 ? { ...murrayEntry, teamTricodes: ["DEN", "HOU"] } : p)),
     };
-    const houDonor = [...HOU.players].sort((a, b) => b.splits.all.totalFga - a.splits.all.totalFga)[0]!;
+    const houDonor = HOU.players.find((p) => p.personId === 1627832)!;
     const houWithMurray = { ...HOU, players: [...HOU.players, { ...houDonor, personId: 1627750, playerName: "Murray" }] };
     const { el } = await renderShots("/shots?scope=player&player=1627750", {
       [baselinesPath]: { status: 200, body: tradedBaselines },
@@ -320,20 +405,18 @@ describe("ShotExplorerPage (committed fixtures)", () => {
     });
 
     await until(() => byTestId(el, "traded-badge") !== null, "traded badge");
-    expect(byTestId(el, "traded-badge")?.textContent).toBe("Traded · DEN + HOU");
+    expect(byTestId(el, "traded-badge")?.textContent).toBe("Traded · DEN + HOU · All teams combined");
     const denPart = DEN.players.find((p) => p.personId === 1627750)!.splits.all;
     const merged = mergeZoneSplits([denPart, houDonor.splits.all]);
     expect(merged.totalFga).toBe(denPart.totalFga + houDonor.splits.all.totalFga);
     await expectView(el, merged);
 
     // A hex both teams shot from shows the summed FGA.
-    const houKeys = new Set(houDonor.splits.all.bins.map((b) => hexBinKey(b.q, b.r)));
-    const shared = merged.bins.find((b) => houKeys.has(hexBinKey(b.q, b.r)) && denPart.bins.some((d) => d.q === b.q && d.r === b.r));
-    if (shared) {
-      const den = denPart.bins.find((b) => b.q === shared.q && b.r === shared.r)!;
-      const hou = houDonor.splits.all.bins.find((b) => b.q === shared.q && b.r === shared.r)!;
-      expect(byTestId(el, `hex-bin-${shared.q}-${shared.r}`)?.getAttribute("data-fga")).toBe(String(den.fga + hou.fga));
-    }
+    expect(byTestId(el, "hex-bin-0-10")?.getAttribute("data-fga")).toBe("3");
+    await click(byTestId(el, "scope-team"));
+    await selectValue(el.querySelector("select"), "HOU");
+    await click(byTestId(el, "scope-player"));
+    await expectView(el, merged);
     // Cross-links cover games of both teams.
     expect(byTestId(el, "team-game-link-0022600110")).not.toBeNull();
     expect(byTestId(el, "team-game-link-0022600181")).not.toBeNull();
@@ -430,23 +513,22 @@ describe("HalfCourtSvg league priors and color polarity", () => {
     const el = await mount(<HalfCourtSvg {...props} leagueZoneFg={leagueZoneFg} />);
 
     const paint = zonePath(el, "non_rim_paint");
-    expect(paint?.querySelector("title")?.textContent).toContain("2/10 · +15.0 pts vs league");
+    expect(paint?.querySelector("title")?.textContent).toContain("2/10 · +15.0 pp vs all plays");
     const warm = rgb(paint?.getAttribute("fill") ?? null);
     expect(warm.r).toBeGreaterThan(warm.b);
 
     const mid = zonePath(el, "midrange");
-    expect(mid?.querySelector("title")?.textContent).toContain("1/3 · -56.7 pts vs league");
+    expect(mid?.querySelector("title")?.textContent).toContain("1/3 · -56.7 pp vs all plays");
     const cool = rgb(mid?.getAttribute("fill") ?? null);
     expect(cool.b).toBeGreaterThan(cool.r);
   });
 
-  it("falls back to the static league FG% when no priors are passed", async () => {
+  it("keeps raw totals without comparison colors when no priors are passed", async () => {
     const el = await mount(<HalfCourtSvg {...props} />);
-    // 2/10 vs fallback 0.43 → -23.0 pts, so the paint shades cool.
     const paint = zonePath(el, "non_rim_paint");
-    expect(paint?.querySelector("title")?.textContent).toContain("-23.0 pts vs league");
-    const fill = rgb(paint?.getAttribute("fill") ?? null);
-    expect(fill.b).toBeGreaterThan(fill.r);
+    expect(paint?.querySelector("title")?.textContent).toBe("Paint (non-rim): 2/10");
+    expect(paint?.getAttribute("fill")).toBe("transparent");
+    expect(el.textContent).toContain("Zone comparison unavailable");
   });
 
   it("zoneDeltaColor maps positive deltas to the red end of RdBu", () => {
