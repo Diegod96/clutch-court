@@ -35,27 +35,27 @@ const get = (path: string, fetcher: typeof fetch, method = "GET") =>
   handleLiveApiRequest(new Request(`https://clutch.example${path}`, { method }), fetcher);
 
 describe("route validation", () => {
-  const { fetcher, calls } = mockFetcher({});
-
   it.each(["/api/live/game/123", "/api/live/game/00226001100", "/api/live/game/002260011a"])("rejects invalid gameId %s with 400", async (path) => {
+    const { fetcher, calls } = mockFetcher({});
     const res = await get(path, fetcher);
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "invalid_game_id" });
+    expect(calls).toEqual([]);
   });
 
   it("returns 405 for non-GET methods", async () => {
+    const { fetcher, calls } = mockFetcher({});
     const res = await get("/api/live/scoreboard", fetcher, "POST");
     expect(res.status).toBe(405);
     expect(res.headers.get("Allow")).toBe("GET");
+    expect(calls).toEqual([]);
   });
 
   it("returns a 404 JSON body for unknown /api routes", async () => {
+    const { fetcher, calls } = mockFetcher({});
     const res = await get("/api/live/nope", fetcher);
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "not_found" });
-  });
-
-  it("never reaches upstream for rejected requests", () => {
     expect(calls).toEqual([]);
   });
 });
@@ -101,8 +101,8 @@ describe("GET /api/live/recent", () => {
 });
 
 describe("GET /api/live/game/:gameId", () => {
-  const pbp = readJson(`fixtures/live/pbp-${GAME_ID}.json`);
-  const box = readJson(`fixtures/live/boxscore-${GAME_ID}.json`) as { game: Record<string, unknown> };
+  const pbp = readJson(`fixtures/live/pbp-${GAME_ID}.json`) as { game: { actions: object[] } };
+  const box = readJson(`fixtures/live/boxscore-${GAME_ID}.json`) as { game: Record<string, unknown> & { awayTeam: object } };
 
   it("returns play-by-play + box score for a final game with a 300 s cache", async () => {
     const { fetcher, calls } = mockFetcher({ [playByPlayUrl(GAME_ID)]: pbp, [boxscoreUrl(GAME_ID)]: box });
@@ -128,6 +128,7 @@ describe("GET /api/live/game/:gameId", () => {
     const { fetcher } = mockFetcher({ [playByPlayUrl(GAME_ID)]: status, [boxscoreUrl(GAME_ID)]: status });
     const res = await get(`/api/live/game/${GAME_ID}`, fetcher);
     expect(res.status).toBe(404);
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=30");
     expect(await res.json()).toEqual({ error: "game_not_started" });
   });
 
@@ -147,14 +148,7 @@ describe("GET /api/live/game/:gameId", () => {
     expect(await res.json()).toEqual({ error: "upstream_unavailable", status: null });
   });
 
-  it("rejects malformed 200 JSON from upstream as uncached 502", async () => {
-    const { fetcher } = mockFetcher({ [playByPlayUrl(GAME_ID)]: {}, [boxscoreUrl(GAME_ID)]: { game: {} } });
-    const res = await get(`/api/live/game/${GAME_ID}`, fetcher);
-    expect(res.status).toBe(502);
-    expect(res.headers.get("Cache-Control")).toBe("no-store");
-  });
-
-  it("uses the edge cache with a query-stripped key and avoids caching 502 responses", async () => {
+  function mockCache() {
     const store = new Map<string, Response>();
     const edgeCache = {
       match: async (req: Request) => store.get(req.url)?.clone(),
@@ -164,6 +158,53 @@ describe("GET /api/live/game/:gameId", () => {
     };
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p) };
+    return { store, edgeCache, pending, ctx };
+  }
+
+  const wrongId = "0022600181";
+  const wrongPbp = { game: { ...pbp.game, gameId: wrongId } };
+  const wrongBox = { game: { ...box.game, gameId: wrongId } };
+  const withAction = (fields: object) => ({
+    game: { ...pbp.game, actions: [...pbp.game.actions, { ...pbp.game.actions[0], ...fields }] },
+  });
+
+  it.each([
+    ["missing game", {}, { game: {} }],
+    ["wrong play-by-play ID", wrongPbp, box],
+    ["wrong box score ID", pbp, wrongBox],
+    ["both IDs wrong", wrongPbp, wrongBox],
+    ["missing team fields", pbp, { game: { ...box.game, homeTeam: {} } }],
+    ["invalid player", pbp, { game: { ...box.game, awayTeam: { ...box.game.awayTeam, players: [{ personId: "bad" }] } } }],
+    ["invalid action", withAction({ period: 0 }), box],
+    ["invalid clock", withAction({ clock: "bad" }), box],
+    ["overflowing clock", withAction({ clock: `PT${"9".repeat(310)}M00S` }), box],
+  ] as const)("rejects %s without caching and allows a valid retry", async (_, playbyplay, boxscore) => {
+    const { store, edgeCache, pending, ctx } = mockCache();
+    const url = `https://clutch.example/api/live/game/${GAME_ID}`;
+    const routes: Record<string, unknown> = { [playByPlayUrl(GAME_ID)]: playbyplay, [boxscoreUrl(GAME_ID)]: boxscore };
+    const { fetcher, calls } = mockFetcher(routes);
+    const request = () => handleLiveApiRequest(new Request(url), fetcher, ctx, edgeCache);
+    const failure = await request();
+    expect(failure.status).toBe(502);
+    expect(failure.headers.get("Cache-Control")).toBe("no-store");
+    expect(await failure.json()).toEqual({ error: "upstream_unavailable", status: 502 });
+    expect(store.size).toBe(0);
+    expect(pending).toHaveLength(0);
+
+    routes[playByPlayUrl(GAME_ID)] = pbp;
+    routes[boxscoreUrl(GAME_ID)] = box;
+    const retry = await request();
+    expect(retry.status).toBe(200);
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+    expect(store.has(url)).toBe(true);
+    const hit = await request();
+    expect(await hit.text()).toBe(await retry.text());
+    expect(calls).toHaveLength(4);
+  });
+
+  it("uses the edge cache with a query-stripped key", async () => {
+    const { store, edgeCache, pending, ctx } = mockCache();
     const { fetcher, calls } = mockFetcher({ [SCOREBOARD_URL]: readJson("fixtures/live/scoreboard.json") });
 
     const first = await handleLiveApiRequest(
