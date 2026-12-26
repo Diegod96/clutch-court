@@ -229,6 +229,33 @@ describe("LiveTonightPage (committed fixtures)", () => {
     expect(closing[0]?.textContent).toBe("Closing 5");
   });
 
+  it.each([0, 1])("shows the correct margin and empty court for %i opening events", async (count) => {
+    const actions = (PBP as { game: { actions: unknown[] } }).game.actions.slice(0, count);
+    const { el } = await renderLive(`/live?game=${DEN_NOP}`, {
+      ...defaultRoutes(),
+      [GAME_PATH]: { status: 200, body: { playbyplay: { game: { gameId: DEN_NOP, actions } }, boxscore: BOX, fetchedAt: FETCHED_AT } },
+    });
+    await until(() => byTestId(el, "live-inspector") !== null, "opening events");
+    expect(byTestId(el, "live-single-point") !== null).toBe(count === 1);
+    expect(byTestId(el, "live-margin-chart")?.textContent?.includes("No score updates yet")).toBe(count === 0);
+    expect(byTestId(el, "live-shot-chart")?.textContent).toContain("No attempts for this split");
+  });
+
+  it("navigates split choices with one Tab stop and counts qualifying OT shots", async () => {
+    const { el, router } = await renderLive(`/live?game=${DEN_NOP}`);
+    await until(() => byTestId(el, "live-inspector") !== null, "inspector");
+    const all = byTestId(el, "live-split-all")!;
+    expect(all.parentElement?.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+    await act(async () => { all.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+    await until(() => liveSearch(router).split === "clutch", "clutch via End");
+    expect(document.activeElement).toBe(byTestId(el, "live-split-clutch"));
+    expect(el.textContent).toContain("NOP · Clutch · 10 FGA · Final 5:00 of Q4 and each OT");
+    const list = byTestId(el, "live-shot-chart")!.querySelectorAll("li");
+    expect(list).toHaveLength(10);
+    expect(Array.from(list).filter((li) => li.textContent?.includes("OT"))).toHaveLength(9);
+    expect(el.textContent).toContain("Full-game box score");
+  });
+
   it("switches team and split and updates KPIs and shots from the deterministic splits", async () => {
     const { el, router } = await renderLive(`/live?game=${DEN_NOP}`);
     await until(() => byTestId(el, "live-inspector") !== null, "inspector");
@@ -304,7 +331,7 @@ describe("LiveTonightPage (committed fixtures)", () => {
     published = true;
     await click(byTestId(el, "live-refresh"));
     await until(() => calls.includes(NEXT_BASELINES_PATH) && filmRoomLink(el) !== null, "new revision committed");
-    expect(rimDelta(el)).toBe("+17.4");
+    expect(rimDelta(el)).toBe("—");
 
     await act(async () => nextBaselines.resolve({ status: 200, body: NEXT_BASELINES }));
     await until(() => rimDelta(el) === "+32.4", "rim delta from the new published baselines");
@@ -333,7 +360,7 @@ describe("LiveTonightPage (committed fixtures)", () => {
       ...revisionRoutes(() => true),
       [NEXT_BASELINES_PATH]: () => unavailable ? { status: 503, body: {} } : { status: 200, body: NEXT_BASELINES },
     });
-    await until(() => calls.includes(NEXT_BASELINES_PATH) && rimDelta(el) === "+17.4", "fallback for unavailable baselines");
+    await until(() => calls.includes(NEXT_BASELINES_PATH) && rimDelta(el) === "—", "no substitute for unavailable baselines");
 
     unavailable = false;
     await click(byTestId(el, "live-refresh"));
@@ -580,6 +607,43 @@ describe("LiveTonightPage (committed fixtures)", () => {
     const newCalls = calls.slice(callsBefore);
     expect(newCalls).toContain("/api/live/recent");
     expect(newCalls).not.toContain("/api/live/game/0022600111");
+  });
+
+  it("refreshes a scheduled-only slate, retains stale cards on failure and stops on final", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let status = 1;
+      let fail = false;
+      const { el, calls } = await renderLive("/live", {
+        ...defaultRoutes(),
+        "/api/live/scoreboard": () => fail ? { status: 502, body: {} } : {
+          status: 200, body: { ...SCOREBOARD, games: [{ ...FINAL_GAME, gameStatus: status }] },
+        },
+      });
+      await until(() => byTestId(el, "live-tipoff-pending") !== null, "scheduled slate");
+      expect(calls).not.toContain(GAME_PATH);
+      const tick = () => act(async () => vi.advanceTimersByTimeAsync(30_000));
+      await click(byTestId(el, "live-auto-refresh"));
+      await tick();
+      expect(calls.filter((url) => url === "/api/live/scoreboard")).toHaveLength(1);
+      await click(byTestId(el, "live-auto-refresh"));
+      fail = true;
+      await tick();
+      expect(byTestId(el, "stale-slate")?.textContent).toContain(FETCHED_AT);
+      expect(byTestId(el, "live-scoreboard")).not.toBeNull();
+      status = 2;
+      fail = false;
+      await tick();
+      await until(() => byTestId(el, "live-inspector") !== null, "automatic tip-off");
+      expect(byTestId(el, "stale-slate")).toBeNull();
+      status = 3;
+      await tick();
+      const count = calls.filter((url) => url === "/api/live/scoreboard").length;
+      await tick();
+      expect(calls.filter((url) => url === "/api/live/scoreboard")).toHaveLength(count);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps polling a scheduled box score when the scoreboard is already live", async () => {

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { JSX, KeyboardEvent } from "react";
 import { scaleLinear } from "d3-scale";
 import {
@@ -50,7 +50,7 @@ export interface HexbinCourtSvgProps {
 }
 
 const metricText = (metric: ShotExplorerMetric, deltaPps: number) =>
-  metric === "pps" ? `${formatSigned(deltaPps, 3)} ΔPPS` : `${formatSigned((deltaPps / 2) * 100, 1)}% ΔeFG`;
+  metric === "pps" ? `${formatSigned(deltaPps, 3)} ΔPPS` : `${formatSigned((deltaPps / 2) * 100, 1)} pp ΔeFG`;
 
 export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
   const { bins, metric, minFga, selectedKey, hoveredKey, onHover, onSelect, heaveCount, unknownCoordCount, label } = props;
@@ -78,15 +78,29 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
   const selected = visible.find((v) => v.key === selectedKey);
   const hovered = visible.find((v) => v.key === hoveredKey && v.key !== selectedKey);
 
+  const timer = useRef<number | undefined>(undefined);
+  const warmUntil = useRef(0);
+  const cancel = () => window.clearTimeout(timer.current);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const leave = () => {
+    cancel();
+    if (hovered) warmUntil.current = Date.now() + 450;
+    onHover(null);
+  };
+  const preview = (key: string) => {
+    cancel();
+    if (Date.now() < warmUntil.current) onHover(key);
+    else timer.current = window.setTimeout(() => onHover(key), 300);
+  };
   const toggle = (key: string) => {
-    if (key === selectedKey) onHover(null);
+    leave();
     onSelect(key === selectedKey ? null : key);
   };
-  const onKeyDown = (event: KeyboardEvent<SVGElement>) => {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      onSelect(null);
-      onHover(null);
+      leave();
+      if (!hovered) onSelect(null);
     }
   };
 
@@ -97,18 +111,16 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
     { label: "High", r: HEX_RADIUS * HEX_MAX_DRAW_RATIO },
   ];
   const legendLabels =
-    metric === "pps" ? { lo: "-0.25", hi: "+0.25 ΔPPS" } : { lo: "-12.5%", hi: "+12.5% ΔeFG%" };
+    metric === "pps" ? { lo: "-0.25", hi: "+0.25 ΔPPS" } : { lo: "-12.5 pp", hi: "+12.5 pp ΔeFG%" };
   const gradient = `linear-gradient(to right, ${HEX_DELTA_RANGE.join(", ")})`;
 
   return (
-    <div className="flex flex-col gap-2" data-testid="hexbin-court">
+    <div className="flex flex-col gap-2" data-testid="hexbin-court" onKeyDown={onKeyDown}>
       <svg
         viewBox="0 0 500 470"
         role="group"
         aria-label={label}
         className="mx-auto block h-auto max-h-[32rem] w-full rounded-lg bg-zinc-950"
-        onKeyDown={onKeyDown}
-        onMouseLeave={() => onHover(null)}
       >
         <rect x={0} y={0} width={500} height={470} className="fill-zinc-950" />
         <g data-testid="hex-layer">
@@ -125,13 +137,14 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
                 tabIndex={key === (selected?.key ?? visible[0]?.key) ? 0 : -1}
                 role="button"
                 aria-pressed={isSelected}
-                aria-label={`Hex ${bin.q},${bin.r}: ${bin.fgm} of ${bin.fga} (${formatPct(evaluation.rawFgPct)}), ${metricText(metric, evaluation.shrunkDeltaPps)} vs league`}
+                aria-label={`Hex ${bin.q},${bin.r}: ${bin.fgm} of ${bin.fga} (${formatPct(evaluation.rawFgPct)}), ${metricText(metric, evaluation.shrunkDeltaPps)} vs all-period sample`}
                 data-testid={`hex-bin-${bin.q}-${bin.r}`}
                 data-fga={bin.fga}
                 className="cursor-pointer outline-none transition-[stroke] focus-visible:stroke-[#38bdf8] focus-visible:[stroke-width:2.5]"
-                onMouseEnter={() => onHover(key)}
-                onFocus={() => onHover(key)}
-                onBlur={() => onHover(null)}
+                onMouseEnter={() => preview(key)}
+                onMouseLeave={leave}
+                onFocus={() => { cancel(); onHover(key); }}
+                onBlur={leave}
                 onClick={() => toggle(key)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
@@ -155,6 +168,14 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
           )}
         </g>
       </svg>
+      {visible.length > 0 && (
+        <div data-testid="hex-preview" className="min-h-10 text-xs tabular-nums text-zinc-300" aria-live="polite">
+          {hovered
+            ? `Hex ${hovered.bin.q},${hovered.bin.r} · ${hovered.bin.fga} FGA · ${metricText(metric, hovered.evaluation.shrunkDeltaPps)}`
+            : selected ? `Pinned · hex ${selected.bin.q},${selected.bin.r} · ${selected.bin.fgm}/${selected.bin.fga} FG`
+              : "Choose a hex on the court or browse the list to pin its stats."}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[11px] text-zinc-400">
         <div className="flex flex-wrap items-center gap-2" data-testid="hex-color-legend">
@@ -195,6 +216,31 @@ export function HexbinCourtSvg(props: HexbinCourtSvgProps): JSX.Element {
           )}
         </div>
       </div>
+      {visible.length > 0 && (
+        <details>
+          <summary className="min-h-11 py-3 text-sm text-amber-300">Browse hexes ({visible.length})</summary>
+          <div className="scrollbar-thin max-h-56 overflow-y-auto" role="toolbar" aria-label="Hexes" aria-orientation="vertical"
+            onKeyDown={(event) => {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
+              const row = event.target as HTMLButtonElement;
+              const target = event.key === "ArrowDown" ? row.nextElementSibling : event.key === "ArrowUp" ? row.previousElementSibling
+                : event.key === "Home" ? event.currentTarget.firstElementChild : event.key === "End" ? event.currentTarget.lastElementChild : null;
+              if (target instanceof HTMLButtonElement) {
+                event.preventDefault();
+                target.focus();
+              }
+            }}>
+            {visible.map(({ key, bin, evaluation }) => (
+              <button type="button" key={key} data-hex={key} aria-pressed={key === selectedKey}
+                className="block min-h-11 w-full border-t border-zinc-700 px-2 text-left text-sm tabular-nums focus-visible:-outline-offset-2 aria-pressed:bg-zinc-800"
+                tabIndex={key === (selected?.key ?? visible[0]?.key) ? 0 : -1}
+                onFocus={() => onHover(key)} onBlur={leave} onClick={() => toggle(key)}>
+                Hex {bin.q},{bin.r} · {bin.fgm} of {bin.fga} · {metricText(metric, evaluation.shrunkDeltaPps)}
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
     </div>
   );
 }

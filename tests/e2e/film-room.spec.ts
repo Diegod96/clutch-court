@@ -188,11 +188,11 @@ async function testIdNumbersRaw(locator: Locator): Promise<string[]> {
   return out;
 }
 
-/** Server-owned metric badge per finding: the span right after the SERVER tag on each claim card. */
+/** Calculated metric for each finding. */
 async function metricBadges(page: Page): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const id of await claimCardIds(page)) {
-    const badge = page.getByTestId(`claim-card-${id}`).getByText("SERVER", { exact: true }).locator("xpath=following-sibling::span[1]");
+    const badge = page.getByTestId(`claim-card-${id}`).getByTestId("finding-metric");
     out[id] = (await badge.textContent()) ?? "";
   }
   return out;
@@ -322,7 +322,7 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     await openFilmRoom(page);
     // Default active play is the first rim_share_drop citation, #534 (row 4 of the Collapse Window #530–#807).
     await expect(page.getByTestId("play-row-534")).toHaveAttribute("aria-selected", "true");
-    await page.locator("body").focus();
+    await page.getByTestId("play-row-534").focus();
 
     await page.keyboard.press("j");
     await expect(page.getByTestId("play-row-535")).toHaveAttribute("aria-selected", "true");
@@ -338,10 +338,34 @@ test.describe("Gate 3 · Film Room dense-Q4 acceptance", () => {
     await expect(page.getByTestId("play-list").locator('[aria-selected="true"]')).toHaveCount(1);
   });
 
+  for (const width of [320, 390]) {
+    test(`reveals the selected clutch play and the return citation at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await openFilmRoom(page, "?play=540");
+      const port = page.getByTestId("timeline-scroll");
+      const pillVisible = () => port.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const pill = el.querySelector('[data-testid="timeline-needle"] rect')!.getBoundingClientRect();
+        return pill.left >= box.left && pill.right <= box.right;
+      });
+      const preset = page.getByTestId("preset-clutch");
+      await preset.press("Enter");
+      await expectRange(page, 661, 801);
+      await expect(preset).toBeFocused();
+      await expect(page.getByTestId("timeline-needle")).toContainText("#688");
+      await expect.poll(pillVisible).toBe(true);
+      await expect(page.getByRole("heading", { name: "NOP shot chart · 10 FGA" })).toBeVisible();
+      await page.getByTestId("claim-card-rim_share_drop").getByTestId("citation-chip-540").click();
+      await expect(page.getByTestId("timeline-needle")).toContainText("#540");
+      await expect.poll(pillVisible).toBe(true);
+    });
+  }
+
   test("citation chip outside the brush expands the range (expandRangeForCitation)", async ({ page }) => {
     await openFilmRoom(page);
     await page.getByTestId("preset-clutch").click();
-    await expectRange(page, 661, 707);
+    await expectRange(page, 661, 801);
     await expect(page.getByTestId("play-row-534")).toHaveCount(0);
 
     await page.getByTestId("claim-card-rim_share_drop").getByTestId("citation-chip-534").click();

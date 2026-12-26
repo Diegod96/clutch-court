@@ -30,7 +30,13 @@ const test = base.extend<{ pageErrors: string[] }>({
           errors.push(`console.error: ${msg.text()}`);
         }
       });
+      const blocked: string[] = [];
+      await page.route(/(cdn\.nba\.com|stats\.nba\.com)/, (route) => {
+        blocked.push(route.request().url());
+        return route.abort();
+      });
       await use(errors);
+      expect(blocked, "no direct NBA requests").toEqual([]);
       expect(errors, "no uncaught page errors or console errors").toEqual([]);
     },
     { auto: true },
@@ -60,11 +66,6 @@ async function mockLiveApi(page: Page, mocks: LiveMocks = {}): Promise<string[]>
     }
     if (pathname.startsWith("/api/live/game/")) return reply(404, { error: "game_not_started" });
     return reply(404, { error: "not_found" });
-  });
-  // Belt and braces: anything else leaving for the NBA CDN or stats.nba.com fails the test.
-  await page.route(/(cdn\.nba\.com|stats\.nba\.com)/, (route) => {
-    calls.push(`BLOCKED ${route.request().url()}`);
-    return route.abort();
   });
   return calls;
 }
@@ -139,7 +140,7 @@ test.describe("Live Tonight (/live)", () => {
     const published = SCOREBOARD.games.find((game) => game.gameId === DEN_NOP)!;
     const unpublished = RECENT.games[0]!;
     await page.setViewportSize({ width: 320, height: 720 });
-    const calls = await mockLiveApi(page, {
+    await mockLiveApi(page, {
       scoreboard: { status: 200, body: { ...SCOREBOARD, games: [published, unpublished] } },
     });
     await page.goto("/live");
@@ -169,11 +170,10 @@ test.describe("Live Tonight (/live)", () => {
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL((url) => url.pathname === `/game/${DEN_NOP}`);
     await expect(page.getByTestId("film-room")).toBeVisible();
-    expect(calls.filter((c) => c.startsWith("BLOCKED"))).toEqual([]);
   });
 
   test("header nav → select 0022600110 → collapse banner, timeline, shot chart, split/team switches, deep link", async ({ page }) => {
-    const calls = await mockLiveApi(page);
+    await mockLiveApi(page);
     await page.goto("/");
     await page.getByTestId("nav-live-tonight").click();
     await expect(page).toHaveURL(/\/live$/);
@@ -207,7 +207,6 @@ test.describe("Live Tonight (/live)", () => {
     await expect(page.getByTestId("live-collapse-banner")).toHaveAttribute("data-status", "provisional_collapse");
     await expect(page.getByTestId("live-split-clutch")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("live-kpi-fg")).toHaveText(pct(EXPECTED.awayTeam.splits.clutch.fgPct));
-    expect(calls.filter((c) => c.startsWith("BLOCKED"))).toEqual([]);
   });
 
   test("off-day empty scoreboard falls back to recent games automatically", async ({ page }) => {
@@ -218,7 +217,6 @@ test.describe("Live Tonight (/live)", () => {
     await expect(page.getByTestId("live-offday-banner")).toContainText("No NBA games scheduled today");
     for (const g of RECENT.games) await expect(page.getByTestId(`live-game-card-${g.gameId}`)).toBeVisible();
     expect(calls).toContain("/api/live/recent");
-    expect(calls.filter((c) => c.startsWith("BLOCKED"))).toEqual([]);
   });
 
   test("upstream 502 renders a graceful error alert", async ({ page }) => {

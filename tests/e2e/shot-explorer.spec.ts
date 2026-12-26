@@ -109,7 +109,7 @@ test.describe("Season Shot Explorer", () => {
     await expectPressed(page, ["scope-team", "split-q4", "metric-efg", "min-fga-2"]);
     await expect(page.getByTestId("team-select")).toHaveValue("DEN");
     await expectSplitView(page, DEN.splits.q4, 2);
-    await expect(page.getByTestId("hex-color-legend")).toContainText("+12.5% ΔeFG%");
+    await expect(page.getByTestId("hex-color-legend")).toContainText("+12.5 pp ΔeFG%");
 
     await page.reload();
     await expectPressed(page, ["scope-team", "split-q4", "metric-efg", "min-fga-2"]);
@@ -199,7 +199,9 @@ test("player search offers keyboard selection and a direct Tab into the shot map
   await expect(first).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(search).toBeHidden();
+  await expect(page.getByRole("button", { name: /Change player/ })).toBeVisible();
+  await expect(page.getByTestId("view-title")).toBeFocused();
   await expect(page.getByTestId("hex-layer")).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(page.getByTestId("hex-layer").getByRole("button").first()).toBeFocused();

@@ -22,7 +22,10 @@ import type {
 import { HexbinCourtSvg } from "../components/HexbinCourtSvg.js";
 import { BaselinesUnavailableError, TeamNotFoundError } from "../data/revisionClient.js";
 import { HALF_COURT_ZONES, ZONE_LABELS, formatPct, formatSigned } from "../data/templates.js";
-import { useRevisionClient } from "../router.js";
+import { ShotSkeleton, useRevisionClient } from "../router.js";
+
+import { clutchRule, shotReference } from "../data/shotReference.js";
+import { segmentKeys } from "../segmentKeys.js";
 
 const routeApi = getRouteApi("/shots");
 
@@ -32,7 +35,7 @@ const SCOPES: readonly { id: ShotExplorerScope; label: string }[] = [
   { id: "player", label: "Player" },
 ];
 
-export const SPLIT_LABELS: Record<SeasonSplit, string> = { all: "Full Season", q4: "4th Quarter", clutch: "Clutch" };
+export const SPLIT_LABELS: Record<SeasonSplit, string> = { all: "All periods", q4: "4th Quarter", clutch: "Clutch" };
 const SPLITS: readonly SeasonSplit[] = ["all", "q4", "clutch"];
 const METRICS: readonly { id: ShotExplorerMetric; label: string }[] = [
   { id: "pps", label: "ΔPPS" },
@@ -81,7 +84,7 @@ export function ShotExplorerPage() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    setState((prev) => (prev.status === "ready" ? prev : { status: "loading" }));
+    setState({ status: "loading" });
     Promise.all([
       client.loadIndex({ signal, force: reload.force }),
       client.loadBaselines({ signal, force: reload.force }),
@@ -116,13 +119,7 @@ export function ShotExplorerPage() {
 
   const retry = useCallback(() => setReload((r) => ({ token: r.token + 1, force: true })), []);
 
-  if (state.status === "loading") {
-    return (
-      <div className="card p-6 text-sm text-zinc-400" data-testid="shot-explorer-loading">
-        Loading season shot profiles…
-      </div>
-    );
-  }
+  if (state.status === "loading") return <ShotSkeleton />;
   if (state.status === "unavailable") {
     return (
       <div className="card mx-auto max-w-lg p-6" data-testid="baselines-unavailable">
@@ -175,7 +172,8 @@ function resolveSelection(
   if (search.scope === "player") {
     if (search.player !== undefined) {
       const entry = baselines.players.find((p) => p.personId === search.player);
-      return entry ? { kind: "player", entry } : { kind: "unknown_player", personId: search.player };
+      if (!entry) return { kind: "unknown_player", personId: search.player };
+      if (!teamFilter || entry.teamTricodes.includes(teamFilter)) return { kind: "player", entry };
     }
     const pool = teamFilter ? baselines.players.filter((p) => p.teamTricodes.includes(teamFilter)) : baselines.players;
     const top = [...pool].sort((a, b) => b.splits.all.fga - a.splits.all.fga || a.personId - b.personId)[0];
@@ -252,7 +250,7 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
       const parts = teams.profiles
         .map((t) => t.players.find((p) => p.personId === selection.entry.personId)?.splits[split])
         .filter((s): s is SeasonShotSplitData => s !== undefined);
-      if (parts.length === 0) return null;
+      if (parts.length !== selection.entry.teamTricodes.length || parts.length === 0) return null;
       return parts.length === 1 ? parts[0]! : mergeZoneSplits(parts);
     }
     return null;
@@ -264,10 +262,18 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
     },
     [navigate],
   );
+  useEffect(() => {
+    if (search.scope !== "player" || !search.team) return;
+    if (!teamFilter) update({ team: undefined });
+    else if (search.player !== undefined && baselines.players.some((p) => p.personId === search.player && !p.teamTricodes.includes(teamFilter))) {
+      update({ player: undefined });
+    }
+  }, [search, baselines.players, teamFilter, update]);
+
   const resetToLeague = () => update({ scope: "league", team: undefined, player: undefined });
 
   const visibleBins = useMemo(() => (view ? view.bins.filter((b) => b.fga >= minFga) : []), [view, minFga]);
-  const inspectedKey = hoveredKey ?? selectedKey;
+  const inspectedKey = selectedKey ?? hoveredKey;
   const inspected = visibleBins.find((b) => hexBinKey(b.q, b.r) === inspectedKey) ?? null;
 
   const viewTitle =
@@ -281,8 +287,8 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
     <div className="flex flex-col gap-4" data-testid="shot-explorer">
       <header>
         <h1 className="page-title">Season Shot Explorer</h1>
-        <p className="mt-2 text-sm text-zinc-300 sm:text-base">
-          Bigger hexes mean more attempts. <span className="text-amber-300">Orange</span> is above league expectation,
+        <p className="mt-1 text-sm text-zinc-300">
+          {shotReference(baselines, client.getManifest())}. Bigger hexes mean more attempts. <span className="text-amber-300">Orange</span> is above expectation for this sample,
           {" "}<span className="text-sky-300">blue</span> is below.
         </p>
       </header>
@@ -294,6 +300,7 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
         teamFilter={teamFilter}
         minFga={minFga}
         update={update}
+        viewTitleRef={viewTitleRef}
       />
 
       {selection.kind === "unknown_team" && (
@@ -327,15 +334,15 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
             >
               {viewTitle}
             </h2>
-            <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300">
-              {SPLIT_LABELS[split]}
+            <span className="text-sm text-zinc-300">
+              {SPLIT_LABELS[split]}{split === "clutch" && ` · ${clutchRule}`}
             </span>
             {selection.kind === "player" && selection.entry.teamTricodes.length > 1 && (
               <span
                 data-testid="traded-badge"
                 className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300"
               >
-                {`Traded · ${selection.entry.teamTricodes.join(" + ")}`}
+                {`Traded · ${selection.entry.teamTricodes.join(" + ")} · All teams combined`}
               </span>
             )}
           </div>
@@ -346,7 +353,7 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
                 Shot profile data isn&apos;t available for this selection in revision {baselines.revision}.
               </InlineAlert>
             ) : (
-              <div className="card p-6 text-sm text-zinc-400" data-testid="shot-view-loading">
+              <div role="status" className="card min-h-80 p-6 text-sm text-zinc-400" data-testid="shot-view-loading">
                 Loading team shot profiles…
               </div>
             )
@@ -377,6 +384,7 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
                     </div>
                   )}
                   <HexbinCourtSvg
+                    key={viewKey}
                     bins={view.bins}
                     metric={metric}
                     minFga={minFga}
@@ -412,9 +420,9 @@ function ShotExplorer({ baselines, games }: { baselines: SeasonBaselines; games:
       <details className="text-sm text-zinc-400">
         <summary className="w-fit py-2 font-medium text-zinc-300">How to read these numbers</summary>
         <p>PPS is points per shot. Effective field goal percentage (eFG%) gives extra weight to made threes.
-          The Δ compares each location to the league for the same shot mix.</p>
-        <p className="mt-2">Small samples are pulled toward the league average using empirical Bayes (k = {EB_PRIOR_STRENGTH}).
-          The minimum attempts filter hides hexes on the map only.</p>
+          The Δ compares each location to the all-period sample for the same shot mix.</p>
+        <p className="mt-2">Small samples are pulled toward the sample average using empirical Bayes (k = {EB_PRIOR_STRENGTH}).
+          The minimum attempts filter hides hexes on the map only. Totals include all attempts in the selected split.</p>
         <p className="mt-2 font-mono text-xs">rev {baselines.revision} · {baselines.baselineVersion}</p>
       </details>
     </div>
@@ -459,13 +467,14 @@ function Segmented<T extends string | number>({
   return (
     <div className="flex grow flex-col gap-1">
       <span className="stat-label">{label}</span>
-      <div role="group" aria-label={label} className="segmented">
+      <div role="group" aria-label={label} className="segmented" onKeyDown={segmentKeys}>
         {options.map((o) => (
           <button
             key={o.id}
             type="button"
             data-testid={`${testIdPrefix}${o.id}`}
             aria-pressed={value === o.id}
+            tabIndex={value === o.id ? 0 : -1}
             onClick={() => onChange(o.id)}
             className="segment max-sm:px-1"
           >
@@ -484,7 +493,9 @@ function Controls({
   teamFilter,
   minFga,
   update,
+  viewTitleRef,
 }: {
+  viewTitleRef: React.RefObject<HTMLHeadingElement | null>;
   baselines: SeasonBaselines;
   search: ShotExplorerSearch;
   selection: Selection;
@@ -494,6 +505,18 @@ function Controls({
 }) {
   const [query, setQuery] = useState("");
   const { scope, split } = search;
+  const [editing, setEditing] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const focusSelection = useRef(false);
+  const collapsed = !editing && selection.kind === "player" && search.player === selection.entry.personId;
+  useEffect(() => {
+    if (editing) searchRef.current?.focus();
+    if (collapsed && focusSelection.current) {
+      focusSelection.current = false;
+      viewTitleRef.current?.focus();
+    }
+  }, [editing, collapsed, viewTitleRef]);
+  const thresholds = [...new Set<number>([...MIN_FGA_OPTIONS, minFga])].sort((a, b) => a - b);
   const selectedTeam = selection.kind === "team" ? selection.tricode : teamFilter;
   const selectedPlayer = selection.kind === "player" ? selection.entry.personId : undefined;
 
@@ -511,10 +534,11 @@ function Controls({
   const tabPlayer = players.find((player) => player.personId === selectedPlayer) ?? players[0];
 
   const onTeamChange = (value: string) => {
-    if (scope === "team") return update({ team: value });
+    setQuery("");
+    setEditing(false);
     const tricode = value === "" ? undefined : value;
     const keepPlayer =
-      tricode === undefined || (selection.kind === "player" && selection.entry.teamTricodes.includes(tricode));
+      tricode === undefined || baselines.players.some((p) => p.personId === search.player && p.teamTricodes.includes(tricode));
     update(keepPlayer ? { team: tricode } : { team: tricode, player: undefined });
   };
 
@@ -565,7 +589,7 @@ function Controls({
         />
         <Segmented
           label="Min FGA / hex"
-          options={MIN_FGA_OPTIONS.map((n) => ({ id: n, label: `${n}+` }))}
+          options={thresholds.map((n) => ({ id: n, label: `${n}+` }))}
           value={minFga}
           onChange={(next) => update({ minFga: next === 1 ? undefined : next })}
           testIdPrefix="min-fga-"
@@ -574,62 +598,75 @@ function Controls({
 
       {scope === "player" && (
         <div className="flex flex-col gap-2">
-          <input
-            type="search"
-            data-testid="player-search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search players or teams…"
-            aria-label="Search players"
-            className="min-h-11 w-full max-w-sm rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-base sm:text-sm text-zinc-100 placeholder:text-zinc-500 focus-visible:outline-2 focus-visible:outline-sky-400"
-          />
-          <div
-            role="listbox"
-            aria-label="Players"
-            aria-description="Use up and down arrows to browse. Press Enter to select."
-            className="scrollbar-thin grid max-h-48 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3"
-          >
-            {players.length === 0 ? (
-              <span className="px-1 text-xs text-zinc-500">No players match “{query}”.</span>
-            ) : (
-              players.map((p) => {
-                const active = p.personId === selectedPlayer;
-                return (
-                  <button
-                    key={p.personId}
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    tabIndex={p === tabPlayer ? 0 : -1}
-                    onKeyDown={(event) => {
-                      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-                      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-                      event.preventDefault();
-                      const button = event.currentTarget;
-                      const next = event.key === "ArrowDown" ? button.nextElementSibling : button.previousElementSibling;
-                      if (next instanceof HTMLButtonElement) next.focus();
-                    }}
-                    data-testid={`player-option-${p.personId}`}
-                    onClick={() => update({ player: p.personId })}
-                    className={`flex min-h-11 items-center justify-between gap-2 rounded-md border px-2 py-1 text-left text-sm focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                      active
-                        ? "border-amber-400/60 bg-amber-400/10 text-amber-100"
-                        : "border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-zinc-600"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate">{p.playerName}</span>
-                      {p.teamTricodes.map((t) => (
-                        <span key={t} className="rounded border border-zinc-700 px-1 font-mono text-[10px] text-zinc-400">
-                          {t}
-                        </span>
-                      ))}
-                    </span>
-                    <span className="shrink-0 font-mono tabular-nums text-zinc-400">{p.splits[split].fga} FGA</span>
-                  </button>
-                );
-              })
-            )}
+          {collapsed && (
+            <button type="button" className="min-h-11 self-start text-sm font-semibold text-amber-300"
+              onClick={() => setEditing(true)}>
+              Change player · {selection.entry.playerName} ({selection.entry.teamTricodes.join(" / ")})
+            </button>
+          )}
+          <div hidden={collapsed}>
+            <input
+              ref={searchRef}
+              type="search"
+              data-testid="player-search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter player list by name or team…"
+              aria-label="Search player list"
+              className="min-h-11 w-full max-w-sm rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-base sm:text-sm text-zinc-100 placeholder:text-zinc-500 focus-visible:outline-2 focus-visible:outline-sky-400"
+            />
+            <div
+              role="listbox"
+              aria-label="Players"
+              aria-description="Use up and down arrows to browse. Press Enter to select."
+              className="scrollbar-thin mt-2 grid max-h-48 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3"
+            >
+              {players.length === 0 ? (
+                <span className="px-1 text-xs text-zinc-500">No players match “{query}”.</span>
+              ) : (
+                players.map((p) => {
+                  const active = p.personId === selectedPlayer;
+                  return (
+                    <button
+                      key={p.personId}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      tabIndex={p === tabPlayer ? 0 : -1}
+                      onKeyDown={(event) => {
+                        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                        event.preventDefault();
+                        const button = event.currentTarget;
+                        const next = event.key === "ArrowDown" ? button.nextElementSibling : button.previousElementSibling;
+                        if (next instanceof HTMLButtonElement) next.focus();
+                      }}
+                      data-testid={`player-option-${p.personId}`}
+                      onClick={() => {
+                        focusSelection.current = true;
+                        setEditing(false);
+                        update({ player: p.personId });
+                      }}
+                      className={`flex min-h-11 items-center justify-between gap-2 rounded-md border px-2 py-1 text-left text-sm focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                        active
+                          ? "border-amber-400/60 bg-amber-400/10 text-amber-100"
+                          : "border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-zinc-600"
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate">{p.playerName}</span>
+                        {p.teamTricodes.map((t) => (
+                          <span key={t} className="rounded border border-zinc-700 px-1 font-mono text-[10px] text-zinc-400">
+                            {t}
+                          </span>
+                        ))}
+                      </span>
+                      <span className="shrink-0 font-mono tabular-nums text-zinc-400">{p.splits[split].fga} FGA</span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -659,7 +696,7 @@ function KpiBar({ view, visibleHexes }: { view: SeasonShotSplitData; visibleHexe
       id: "delta-pps",
       label: "ΔPPS",
       value: signed(mixAdjustedDeltaPps(view.bins), 3),
-      hint: "Half-court points vs league expectation for the same shot mix, per FGA",
+      hint: "Half-court points vs all-period sample expectation for the same shot mix, per FGA",
     },
     { id: "visible-hexes", label: "Hexes", value: String(visibleHexes) },
   ];
@@ -691,7 +728,7 @@ function InspectorRow({ id, label, children }: { id: string; label: string; chil
 function HexInspector({ bin, pinned, onClear }: { bin: HexBinRecord | null; pinned: boolean; onClear: () => void }) {
   const evaluation = bin ? evaluateHexBin(bin) : null;
   return (
-    <section className="card p-3" data-testid="hex-inspector" aria-live="polite">
+    <section className="card p-3 lg:min-h-64" data-testid="hex-inspector" aria-live="polite">
       <header className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-2">
         <h3 className="text-base font-semibold text-zinc-100">Hex Inspector</h3>
         {pinned && (
@@ -716,16 +753,16 @@ function HexInspector({ bin, pinned, onClear }: { bin: HexBinRecord | null; pinn
           <InspectorRow id="raw-pps" label="Raw PPS">
             {evaluation.rawPps.toFixed(3)}
           </InspectorRow>
-          <InspectorRow id="expected-pps" label="League expected PPS">
+          <InspectorRow id="expected-pps" label="Sample expected PPS">
             {evaluation.expectedPps.toFixed(3)}
           </InspectorRow>
-          <InspectorRow id="delta-pps" label="EB-shrunk ΔPPS">
+          <InspectorRow id="delta-pps" label="Adjusted ΔPPS">
             {signed(evaluation.shrunkDeltaPps, 3)}
           </InspectorRow>
-          <InspectorRow id="delta-efg" label="EB-shrunk ΔeFG%">
-            {signed(evaluation.shrunkDeltaEfg * 100, 1, "%")}
+          <InspectorRow id="delta-efg" label="Adjusted ΔeFG%">
+            {signed(evaluation.shrunkDeltaEfg * 100, 1, " pp")}
           </InspectorRow>
-          <InspectorRow id="weight" label={`Shrinkage n / (n + ${EB_PRIOR_STRENGTH})`}>
+          <InspectorRow id="weight" label={`Sample weight n / (n + ${EB_PRIOR_STRENGTH})`}>
             {`${formatPct(evaluation.shrinkageWeight, 0)} sample · ${formatPct(1 - evaluation.shrinkageWeight, 0)} prior`}
           </InspectorRow>
         </dl>
@@ -744,6 +781,7 @@ function ZoneBreakdown({ view, baselines }: { view: SeasonShotSplitData; baselin
   return (
     <section className="card p-3" data-testid="zone-breakdown">
       <h3 className="mb-2 text-base font-semibold text-zinc-100">5-Zone Breakdown</h3>
+      <p className="mb-2 text-xs text-zinc-400">Against all periods in the sample. Differences in percentage points.</p>
       <p className="mb-1 text-xs text-zinc-400 min-[510px]:hidden">Swipe for more stats →</p>
       <div className="scrollbar-thin overflow-x-auto" tabIndex={0} role="region" aria-label="Shot zone comparison" data-testid="zone-breakdown-scroll">
         <table className="w-full min-w-[460px] text-xs tabular-nums">
@@ -753,15 +791,15 @@ function ZoneBreakdown({ view, baselines }: { view: SeasonShotSplitData; baselin
               <th className={th}>FGA</th>
               <th className={th}>Share</th>
               <th className={th}>FG%</th>
-              <th className={th}>vs Lg</th>
-              <th className={th}>PPS / Lg</th>
+              <th className={th}>ΔFG% (pp)</th>
+              <th className={th}>PPS / sample</th>
             </tr>
           </thead>
           <tbody>
             {HALF_COURT_ZONES.map((zone) => {
               const row = view.zones.find((z) => z.zone === zone);
               const prior = baselines.leagueZonePriors[zone];
-              const deltaPp = row?.fgPct == null ? null : (row.fgPct - prior) * 100;
+              const deltaPp = !leagueZones.get(zone)?.fga || row?.fgPct == null ? null : (row.fgPct - prior) * 100;
               const tone =
                 deltaPp === null || Math.abs(deltaPp) < 0.05 ? "text-zinc-300" : deltaPp > 0 ? "text-orange-300" : "text-sky-300";
               return (
@@ -787,18 +825,19 @@ function ZoneBreakdown({ view, baselines }: { view: SeasonShotSplitData; baselin
 }
 
 function TeamGameLinks({ games, tricodes }: { games: readonly GameIndexEntry[]; tricodes: readonly string[] }) {
+  const [expanded, setExpanded] = useState(false);
   const wanted = new Set(tricodes);
   const matching = games
     .filter((g) => wanted.has(g.home.tricode) || wanted.has(g.away.tricode))
     .sort((a, b) => Number(b.collapseDetected) - Number(a.collapseDetected) || b.gameDate.localeCompare(a.gameDate));
   return (
     <section className="card p-3" data-testid="team-collapse-links">
-      <h3 className="mb-2 text-base font-semibold text-zinc-100">Collapse Film Room Games</h3>
+      <h3 className="mb-2 text-base font-semibold text-zinc-100">Team games</h3>
       {matching.length === 0 ? (
         <p className="text-xs text-zinc-500">No published games for {tricodes.join(" / ")} in this revision.</p>
       ) : (
         <ul className="flex flex-col gap-1">
-          {matching.map((g) => (
+          {(expanded ? matching : matching.slice(0, 5)).map((g) => (
             <li key={g.gameId}>
               <Link
                 to="/game/$gameId"
@@ -819,6 +858,11 @@ function TeamGameLinks({ games, tricodes }: { games: readonly GameIndexEntry[]; 
             </li>
           ))}
         </ul>
+      )}
+      {matching.length > 5 && (
+        <button type="button" className="min-h-11 text-sm text-amber-300" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show fewer" : `Show all ${matching.length} games`}
+        </button>
       )}
     </section>
   );

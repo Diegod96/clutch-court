@@ -17,10 +17,11 @@ import {
   formatSigned,
   HALF_COURT_ZONES,
   type HalfCourtZone,
-  LEAGUE_AVG_ZONE_FG,
   ZONE_LABELS,
 } from "../data/templates.js";
-import { type LiveSearch, useRevisionClient } from "../router.js";
+import { clutchRule, shotReference } from "../data/shotReference.js";
+import { segmentKeys } from "../segmentKeys.js";
+import { LiveSkeleton, type LiveSearch, useRevisionClient } from "../router.js";
 
 // Slice 3 "Live Tonight": provisional same-night analysis from the /api/live/* proxy (cdn.nba.com).
 // Everything here is deterministic TypeScript; no AI runs on provisional games.
@@ -32,14 +33,14 @@ const PUBLICATION_REFRESH_MS = 120_000;
 
 type Side = "home" | "away";
 type Split = "all" | "q4" | "clutch";
-type Priors = Record<HalfCourtZone, number>;
+type Priors = { data: SeasonBaselines; label: string } | "loading" | "unavailable";
 type IndexStatus = "checking" | "unavailable";
 type PublishedGameIds = ReadonlySet<string> | IndexStatus;
 
 type SlateState =
   | { status: "loading" }
   | { status: "error"; error: LiveApiError | Error }
-  | { status: "ready"; mode: "today" | "recent"; slate: LiveScoreboardResponse; offDayDate: string | null };
+  | { status: "ready"; mode: "today" | "recent"; slate: LiveScoreboardResponse; offDayDate: string | null; stale?: boolean };
 
 type GameState =
   | { status: "idle" }
@@ -122,17 +123,21 @@ function useLivePublication(client: RevisionClient, slateMode: NonNullable<LiveS
 }
 
 function useLeaguePriors(client: RevisionClient, revision: string | null, retry: number): Priors {
-  const [baselines, setBaselines] = useState<SeasonBaselines | null>(null);
+  const [result, setResult] = useState<{ revision: string; retry: number; value: Priors } | null>(null);
   useEffect(() => {
     if (revision === null) return;
     const controller = new AbortController();
     const { signal } = controller;
     void client.loadBaselines({ signal, recoverSkew: false }).then((data) => {
-      if (!signal.aborted && data.revision === revision && client.getActiveRevision() === revision) setBaselines(data);
-    }).catch(() => {});
+      if (signal.aborted || data.revision !== revision || client.getActiveRevision() !== revision) return;
+      const value: Priors = data.gameCount ? { data, label: shotReference(data, client.getManifest()) } : "unavailable";
+      setResult({ revision, retry, value });
+    }).catch(() => {
+      if (!signal.aborted) setResult({ revision, retry, value: "unavailable" });
+    });
     return () => controller.abort();
   }, [client, revision, retry]);
-  return baselines && baselines.revision === revision ? baselines.leagueZonePriors : LEAGUE_AVG_ZONE_FG;
+  return result && result.revision === revision && result.retry === retry ? result.value : "loading";
 }
 
 export function LiveTonightPage(): JSX.Element {
@@ -143,7 +148,9 @@ export function LiveTonightPage(): JSX.Element {
   const split: Split = search.split ?? "all";
   const { index, publishedGameIds, checkPublication } = useLivePublication(client, slateMode);
   const [baselinesRetry, setBaselinesRetry] = useState(0);
-  const priors = useLeaguePriors(client, index?.revision ?? null, baselinesRetry);
+  const loadedPriors = useLeaguePriors(client, index?.revision ?? null, baselinesRetry);
+
+  const priors = !index && publishedGameIds === "unavailable" ? "unavailable" : loadedPriors;
 
   const update = useCallback(
     (patch: Partial<LiveSearch>, replace = false) => void navigate({ search: (prev: LiveSearch) => ({ ...prev, ...patch }), replace, resetScroll: false }),
@@ -168,7 +175,9 @@ export function LiveTonightPage(): JSX.Element {
       },
       (err: unknown) => {
         if (signal.aborted || isAbort(err)) return;
-        setSlateState({ status: "error", error: err instanceof Error ? err : new Error(String(err)) });
+        setSlateState((prev) => prev.status === "ready" && prev.mode === slateMode
+          ? { ...prev, stale: true }
+          : { status: "error", error: err instanceof Error ? err : new Error(String(err)) });
       },
     );
     return () => controller.abort();
@@ -242,7 +251,7 @@ export function LiveTonightPage(): JSX.Element {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const boxStatus = lastBoxStatus?.gameId === selectedId ? lastBoxStatus.gameStatus : undefined;
   const selectedLive = !scheduled && boxStatus !== 3 && (boxStatus === 2 || selectedCard?.gameStatus === 2);
-  const slateLive = games.some((g) => g.gameStatus === 2) || (!slateReady && selectedLive);
+  const slateLive = games.some((g) => g.gameStatus === 2 || (g.gameStatus === 1 && slateMode === "today"));
   const refreshSlate = useCallback(() => setSlateTick((n) => n + 1), []);
   const refreshGame = useCallback(() => setGameTick((n) => n + 1), []);
   useVisiblePolling(autoRefresh && slateLive, AUTO_REFRESH_MS, refreshSlate);
@@ -316,6 +325,12 @@ export function LiveTonightPage(): JSX.Element {
       {slateState.status === "error" && <LiveErrorCard onRetry={refresh} />}
       {slateReady && (
         <>
+          {slateState.stale && (
+            <div role="alert" data-testid="stale-slate" className="card px-3 text-sm text-amber-200">
+              Scoreboard refresh failed. Showing scores from <time>{slateState.slate.fetchedAt}</time>.
+              <button type="button" className="min-h-11 px-3 underline" onClick={refreshSlate}>Retry scoreboard</button>
+            </div>
+          )}
           {slateState.offDayDate !== null && (
             <div
               data-testid="live-offday-banner"
@@ -337,35 +352,23 @@ export function LiveTonightPage(): JSX.Element {
               onSelect={(id) => update({ game: id, team: undefined })}
             />
           )}
-          <Inspector
-            state={gameState}
-            selectedId={selectedId}
-            card={selectedCard}
-            publishedEntry={selectedCard === null ? index?.games.find((game) => game.gameId === selectedId) : undefined}
-            publishedGameIds={publishedGameIds}
-            split={split}
-            team={search.team}
-            priors={priors}
-            onTeam={(team) => update({ team }, true)}
-            onSplit={(s) => update({ split: s === "all" ? undefined : s }, true)}
-            onRetry={refreshGame}
-          />
+          <div id="selected-game" className="min-w-0" tabIndex={-1}>
+            <Inspector
+              state={gameState}
+              selectedId={selectedId}
+              card={selectedCard}
+              publishedEntry={selectedCard === null ? index?.games.find((game) => game.gameId === selectedId) : undefined}
+              publishedGameIds={publishedGameIds}
+              split={split}
+              team={search.team}
+              priors={priors}
+              onTeam={(team) => update({ team }, true)}
+              onSplit={(s) => update({ split: s === "all" ? undefined : s }, true)}
+              onRetry={refreshGame}
+            />
+          </div>
         </>
       )}
-    </div>
-  );
-}
-
-function LiveSkeleton() {
-  return (
-    <div data-testid="live-loading" role="status" aria-label="Loading live games" className="flex animate-pulse flex-col gap-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="card h-20" />
-        ))}
-      </div>
-      <div className="card h-64" />
-      <span className="sr-only">Loading live games…</span>
     </div>
   );
 }
@@ -419,9 +422,13 @@ function Scoreboard({
   selectedId: string | null;
   onSelect: (gameId: string) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const selected = games.find((g) => g.gameId === selectedId);
+  const shown = games.slice(0, expanded ? games.length : 6);
+  if (selected && !shown.includes(selected)) shown[5] = selected;
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(205px,1fr))] sm:gap-3" data-testid="live-scoreboard">
-      {games.map((g) => {
+      {shown.map((g) => {
         const active = g.gameId === selectedId;
         return (
           <div
@@ -452,8 +459,11 @@ function Scoreboard({
                   </span>
                 ))}
               </span>
-              {g.gameStatus === 3 && <span className="mt-1 text-xs text-zinc-400">{g.gameStatusText}</span>}
+              {g.gameStatus === 3 && g.gameStatusText.toLowerCase() !== "final" && <span className="mt-1 text-xs text-zinc-400">{g.gameStatusText}</span>}
             </button>
+            {active && games.length > 4 && (
+              <a href="#selected-game" className="min-h-11 px-2 py-3 text-center text-xs text-amber-300">View selected game</a>
+            )}
             {g.gameStatus === 3 && (
               <div className="grid min-h-12 border-t border-zinc-800 sm:min-h-0">
                 <FinalGameFilmRoom game={g} publishedGameIds={publishedGameIds} />
@@ -462,6 +472,12 @@ function Scoreboard({
           </div>
         );
       })}
+      {games.length > 6 && (
+        <button className="col-span-full min-h-11 text-sm text-amber-300" type="button"
+          aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show fewer games" : `Show all ${games.length} games`}
+        </button>
+      )}
     </div>
   );
 }
@@ -623,13 +639,14 @@ function GameInspector({
             </button>
           ))}
         </div>
-        <div className="segmented" role="group" aria-label="Split">
+        <div className="segmented" role="group" aria-label="Split" onKeyDown={segmentKeys}>
           {(["all", "q4", "clutch"] as const).map((s) => (
             <button
               key={s}
               type="button"
               data-testid={`live-split-${s}`}
               aria-pressed={split === s}
+              tabIndex={split === s ? 0 : -1}
               onClick={() => onSplit(s)}
               className="segment"
             >
@@ -639,6 +656,9 @@ function GameInspector({
         </div>
       </div>
 
+      <p role="status" className="text-sm text-zinc-300">
+        {t.teamTricode} · {splitLabel} · {shots.length} FGA{split === "clutch" && ` · ${clutchRule}`}
+      </p>
       <SplitKpis team={t} split={split} />
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
@@ -717,6 +737,7 @@ function MarginChart({ game }: { game: ProvisionalLiveGame }) {
     d += ` H${x(elapsed(p.period, p.clockSeconds)).toFixed(1)} V${y(p.homeMargin).toFixed(1)}`;
   }
   const peak = points.find((p) => p.actionNumber === game.collapse.peakLeadActionNumber) ?? null;
+  const singleton = points.length === 1 ? points[0] : null;
   const periods = Array.from({ length: maxPeriod }, (_, i) => i + 1);
 
   return (
@@ -724,52 +745,66 @@ function MarginChart({ game }: { game: ProvisionalLiveGame }) {
       <h3 className="mb-2 text-base font-semibold text-zinc-100">
         Score margin <span className="font-normal text-zinc-400">· {game.homeTeam.teamTricode} perspective</span>
       </h3>
-      <div className="grid grid-cols-[auto_1fr] gap-x-2 text-xs text-zinc-300 sm:text-sm" data-testid="live-margin-scroll">
-        <div className="flex flex-col justify-between py-1 text-right">
-          <span>{game.homeTeam.teamTricode} +{maxAbs}</span>
-          <span>Tie</span>
-          <span>{game.awayTeam.teamTricode} +{maxAbs}</span>
-        </div>
-        <div className="relative">
-          <svg
-            viewBox={`0 0 ${W} ${H}`}
-            preserveAspectRatio="none"
-            role="img"
-            aria-label="Home score margin by game time"
-            className="block h-32 w-full sm:h-48"
-          >
-            <rect x={x(2160)} y={0} width={x(2880) - x(2160)} height={H} className="fill-amber-400/5" />
-            {periods.slice(1).map((p) => (
-              <line
-                key={p}
-                x1={x(elapsed(p, p <= 4 ? 720 : 300))}
-                x2={x(elapsed(p, p <= 4 ? 720 : 300))}
-                y1={0}
-                y2={H}
-                vectorEffect="non-scaling-stroke"
-                className="stroke-zinc-800"
+      {points.length === 0 ? <p className="text-sm text-zinc-400">No score updates yet.</p> : (
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-xs text-zinc-300 sm:text-sm" data-testid="live-margin-scroll">
+          <div className="flex flex-col justify-between py-1 text-right">
+            <span>{game.homeTeam.teamTricode} +{maxAbs}</span>
+            <span>Tie</span>
+            <span>{game.awayTeam.teamTricode} +{maxAbs}</span>
+          </div>
+          <div className="relative">
+            <svg
+              viewBox={`0 0 ${W} ${H}`}
+              preserveAspectRatio="none"
+              role="img"
+              aria-label="Home score margin by game time"
+              className="block h-32 w-full sm:h-48"
+            >
+              <rect x={x(2160)} y={0} width={x(2880) - x(2160)} height={H} className="fill-amber-400/5" />
+              {periods.slice(1).map((p) => (
+                <line
+                  key={p}
+                  x1={x(elapsed(p, p <= 4 ? 720 : 300))}
+                  x2={x(elapsed(p, p <= 4 ? 720 : 300))}
+                  y1={0}
+                  y2={H}
+                  vectorEffect="non-scaling-stroke"
+                  className="stroke-zinc-800"
+                />
+              ))}
+              <line x1={0} x2={W} y1={y(0)} y2={y(0)} className="stroke-zinc-600" strokeDasharray="4 3" />
+              <path d={d} vectorEffect="non-scaling-stroke" className="fill-none stroke-sky-400" strokeWidth={1.8} />
+            </svg>
+            {singleton && (
+              <span data-testid="live-single-point" className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-400"
+                style={{ left: `${100 * elapsed(singleton.period, singleton.clockSeconds) / total}%`, top: `${100 * y(singleton.homeMargin) / H}%` }} />
+            )}
+            {peak && (
+              <span
+                data-testid="live-peak-marker"
+                className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-zinc-950 bg-amber-400"
+                style={{ left: `${100 * elapsed(peak.period, peak.clockSeconds) / total}%`, top: `${100 * y(peak.homeMargin) / H}%` }}
+                title={`Q4 peak: ${game.collapse.peakLeadTeamTricode} +${game.collapse.peakLead} (${game.collapse.peakLeadClock})`}
               />
+            )}
+          </div>
+          <div className="col-start-2 flex pt-1 text-center text-zinc-400">
+            {periods.map((period) => (
+              <span key={period} style={{ width: `${100 * (period <= 4 ? 720 : 300) / total}%` }}>
+                {formatPeriodLabel(period)}
+              </span>
             ))}
-            <line x1={0} x2={W} y1={y(0)} y2={y(0)} className="stroke-zinc-600" strokeDasharray="4 3" />
-            <path d={d} vectorEffect="non-scaling-stroke" className="fill-none stroke-sky-400" strokeWidth={1.8} />
-          </svg>
-          {peak && (
-            <span
-              data-testid="live-peak-marker"
-              className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-zinc-950 bg-amber-400"
-              style={{ left: `${100 * elapsed(peak.period, peak.clockSeconds) / total}%`, top: `${100 * y(peak.homeMargin) / H}%` }}
-              title={`Q4 peak: ${game.collapse.peakLeadTeamTricode} +${game.collapse.peakLead} (${game.collapse.peakLeadClock})`}
-            />
-          )}
+          </div>
         </div>
-        <div className="col-start-2 flex pt-1 text-center text-zinc-400">
-          {periods.map((period) => (
-            <span key={period} style={{ width: `${100 * (period <= 4 ? 720 : 300) / total}%` }}>
-              {formatPeriodLabel(period)}
-            </span>
-          ))}
-        </div>
-      </div>
+      )}
+      {points.length > 0 && (
+        <details className="mt-2 text-sm text-zinc-300">
+          <summary className="py-2">Score margin by play ({points.length})</summary>
+          <ol className="max-h-48 overflow-y-auto" tabIndex={0} aria-label="Home margin by play">
+            {points.map((p) => <li key={p.actionNumber}>#{p.actionNumber} · {formatPeriodLabel(p.period)} {p.clockDisplay} · {formatSigned(p.homeMargin, 0)}</li>)}
+          </ol>
+        </details>
+      )}
     </section>
   );
 }
@@ -780,15 +815,15 @@ function SplitKpis({ team, split }: { team: LiveTeam; split: Split }) {
     { id: "fg", label: "FG%", value: formatPct(s.fgPct), sub: `${s.fgm}/${s.fga}` },
     { id: "efg", label: "eFG%", value: formatPct(s.efgPct) },
     { id: "3pt", label: "3PT", value: `${s.fg3m}/${s.fg3a}`, sub: formatPct(s.fg3Pct) },
-    { id: "rim", label: "Rim %", value: formatPct(s.rimShare), hint: "Share of half-court FGA at the rim" },
-    { id: "mid", label: "Mid %", value: formatPct(s.midrangeShare), hint: "Share of half-court FGA from midrange" },
+    { id: "rim", label: "Rim share", value: formatPct(s.rimShare), hint: "Share of half-court FGA at the rim" },
+    { id: "mid", label: "Midrange share", value: formatPct(s.midrangeShare), hint: "Share of half-court FGA from midrange" },
     { id: "ast", label: "Ast'd %", value: formatPct(s.assistedRate), hint: "Share of made field goals that were assisted" },
     { id: "tov", label: "TOV", value: String(s.turnovers) },
   ];
   return (
-    <div data-testid="live-kpis" className="card grid grid-cols-4 gap-px overflow-hidden bg-zinc-800 lg:grid-cols-7">
+    <div data-testid="live-kpis" className="card grid grid-cols-3 gap-px sm:grid-cols-4 overflow-hidden bg-zinc-800 lg:grid-cols-7">
       {items.map((k) => (
-        <div key={k.id} className={`bg-zinc-900 px-1.5 py-2 sm:px-3 ${k.id === "tov" ? "col-span-2 lg:col-span-1" : ""}`} title={k.hint}>
+        <div key={k.id} className={`bg-zinc-900 px-1.5 py-2 sm:px-3 ${k.id === "tov" ? "col-span-3 sm:col-span-2 lg:col-span-1" : ""}`} title={k.hint}>
           <div className="stat-label max-sm:tracking-normal">{k.label}</div>
           <div className="mt-0.5 text-base font-semibold tabular-nums text-zinc-50 sm:text-lg" data-testid={`live-kpi-${k.id}`}>
             {k.value}
@@ -805,11 +840,17 @@ const isHalfCourt = (zone: LiveShot["zone"]): zone is HalfCourtZone => (HALF_COU
 
 function LiveShotChart({ shots, label }: { shots: readonly LiveShot[]; label: string }) {
   const plotted = shots.filter((s) => s.x !== null && s.y !== null && isHalfCourt(s.zone));
+  const heaves = shots.filter((s) => s.zone === "heave").length;
+  const mapped = new Set(plotted.map((s) => s.actionNumber));
   return (
     <section className="card p-3" data-testid="live-shot-chart">
       <h3 className="mb-2 text-base font-semibold text-zinc-100">
         Shot chart <span className="font-normal text-zinc-400">· {label} · {shots.length} FGA</span>
       </h3>
+      <p className="mb-2 text-sm text-zinc-300">
+        {shots.length === 0 ? "No attempts for this split." :
+          `${plotted.length} of ${shots.length} mapped · ${heaves} heaves · ${shots.length - plotted.length - heaves} unknown locations`}
+      </p>
       <svg viewBox="0 0 500 470" role="img" aria-label={`${label} shot chart`} className="mx-auto block h-auto max-h-80 w-full">
         <rect x={0} y={0} width={500} height={470} className="fill-zinc-800/40" />
         <CourtLines />
@@ -836,6 +877,19 @@ function LiveShotChart({ shots, label }: { shots: readonly LiveShot[]; label: st
           <span className="font-bold text-rose-400">×</span> miss
         </span>
       </div>
+      {shots.length > 0 && (
+        <details className="text-sm text-zinc-300">
+          <summary className="min-h-11 py-3">Browse attempts ({shots.length})</summary>
+          <ol className="max-h-56 divide-y divide-zinc-700 overflow-y-auto" tabIndex={0} aria-label={`${label} attempts`}>
+            {shots.map((shot) => (
+              <li key={shot.actionNumber} className="min-h-11 py-2">
+                #{shot.actionNumber} · {formatPeriodLabel(shot.period)} {shot.clockDisplay} · {shot.playerName} · {shot.made ? "Made" : "Missed"} {shot.shotValue}PT · {ZONE_LABELS[shot.zone].name}
+                {!mapped.has(shot.actionNumber) && " · Not mapped"}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </section>
   );
 }
@@ -846,6 +900,10 @@ function LiveZoneTable({ team, split, priors }: { team: LiveTeam; split: Split; 
   return (
     <section className="card p-3" data-testid="live-zone-breakdown">
       <h3 className="mb-2 text-base font-semibold text-zinc-100">5-Zone Breakdown</h3>
+      <p className="mb-2 text-xs text-zinc-300">
+        {priors === "loading" ? "Loading comparison…" : priors === "unavailable" ?
+          "Comparison unavailable. Refresh to retry." : `${priors.label}. FG% differences in percentage points.`}
+      </p>
       <p className="mb-1 text-xs text-zinc-400 min-[410px]:hidden">Swipe for more stats →</p>
       <div className="scrollbar-thin overflow-x-auto" tabIndex={0} role="region" aria-label="Live shot zones">
         <table className="w-full min-w-[360px] text-xs tabular-nums">
@@ -855,13 +913,15 @@ function LiveZoneTable({ team, split, priors }: { team: LiveTeam; split: Split; 
               <th className={th}>FGM/FGA</th>
               <th className={th}>Share</th>
               <th className={th}>FG%</th>
-              <th className={th}>vs Lg</th>
+              <th className={th}>ΔFG% (pp)</th>
             </tr>
           </thead>
           <tbody>
             {HALF_COURT_ZONES.map((zone) => {
               const row = zones.find((z) => z.zone === zone);
-              const deltaPp = row?.fgPct == null ? null : (row.fgPct - priors[zone]) * 100;
+              const reference = typeof priors === "string" ? null : priors.data;
+              const deltaPp = row?.fgPct == null || !reference?.league.all.zones.find((z) => z.zone === zone)?.fga
+                ? null : (row.fgPct - reference.leagueZonePriors[zone]) * 100;
               const tone =
                 deltaPp === null || Math.abs(deltaPp) < 0.05 ? "text-zinc-300" : deltaPp > 0 ? "text-orange-300" : "text-sky-300";
               return (
@@ -889,7 +949,7 @@ function PlayersTable({ team, final }: { team: LiveTeam; final: boolean }) {
   return (
     <section className="card p-3" data-testid="live-players">
       <h3 className="mb-2 text-base font-semibold text-zinc-100">
-        {final ? "Closing 5" : "On-Court 5"} &amp; box score · {team.teamTricode}
+        {final ? "Closing 5" : "On-Court 5"} · Full-game box score · {team.teamTricode}
       </h3>
       <p className="mb-1 text-xs text-zinc-400 sm:hidden">Swipe for more stats →</p>
       <div className="scrollbar-thin overflow-x-auto" tabIndex={0} role="region" aria-label="Player box score">

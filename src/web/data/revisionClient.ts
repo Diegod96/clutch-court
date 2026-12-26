@@ -9,6 +9,7 @@ export const APP_SCHEMA_VERSION = 1;
 export const MAX_SKEW_RETRIES = 3;
 
 const DEFAULT_BACKOFF_MS: readonly number[] = [150, 400, 1000];
+const SCHEMA_GUARD_KEY = "clutchcourt:schema-reloaded";
 const PRELOAD_GUARD_KEY = "clutchcourt:preload-reloaded";
 /** A second preload failure inside this window means the reload did not help: stop instead of looping. */
 const PRELOAD_GUARD_TTL_MS = 60_000;
@@ -181,8 +182,18 @@ export class RevisionClient {
     this.fetchFn = options.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
     this.onSchemaMismatch =
       options.onSchemaMismatch ??
-      (() => {
-        if (typeof window !== "undefined") window.location.reload();
+      ((remote, app) => {
+        if (typeof window === "undefined") return;
+        try {
+          const pair = `${app}:${remote}`;
+          const seen = window.sessionStorage.getItem(SCHEMA_GUARD_KEY)?.split(",") ?? [];
+          if (seen.includes(pair)) return;
+          window.sessionStorage.setItem(SCHEMA_GUARD_KEY, [...seen, pair].join(","));
+        } catch {
+          // Without a durable guard, surface the schema error instead of looping.
+          return;
+        }
+        window.location.reload();
       });
     this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
     this.maxSkewRetries = options.maxSkewRetries ?? MAX_SKEW_RETRIES;
@@ -384,7 +395,7 @@ export class RevisionClient {
         const baselines = await this.loadBaselines({ signal: controller.signal });
         if (superseded()) return null;
         const revision = baselines.revision;
-        const known = new Set(baselines.teams.map((t) => t.tricode));
+        const known = new Map(baselines.teams.map((t) => [t.tricode, t.teamId]));
         const unknown = unique.find((t) => !known.has(t));
         if (unknown !== undefined) throw new TeamNotFoundError(unknown, revision);
 
@@ -401,6 +412,9 @@ export class RevisionClient {
             continue;
           }
           const found = profiles as TeamShotProfile[];
+          for (const p of found) {
+            if (known.get(p.tricode) !== p.teamId) throw new Error(`Unexpected team ID for ${p.tricode} in ${revision}`);
+          }
           for (const p of found) this.cachedTeams.set(`${revision}:${p.tricode}`, p);
           return found;
         }
@@ -674,6 +688,11 @@ export class RevisionClient {
 
   /** Swaps manifest + index together and notifies subscribers when the revision changes. */
   private commit(manifest: Manifest, index: GameIndex, gameLoadSignal?: AbortSignal): void {
+    try {
+      if (typeof window !== "undefined") window.sessionStorage.removeItem(SCHEMA_GUARD_KEY);
+    } catch {
+      // A valid snapshot remains usable without session storage.
+    }
     const previous = this.snapshot?.manifest.revision ?? null;
     const snapshot: RevisionSnapshot = { manifest, index };
     this.snapshot = snapshot;
@@ -694,17 +713,15 @@ export function attachPreloadErrorHandler(target?: Window): () => void {
   const win = target ?? (typeof window !== "undefined" ? window : undefined);
   if (!win) return () => {};
   const handler = (event: Event) => {
-    let storage: Storage | null = null;
     try {
-      storage = win.sessionStorage;
+      const storage = win.sessionStorage;
+      const last = Number(storage.getItem(PRELOAD_GUARD_KEY) ?? 0);
+      if (Number.isFinite(last) && last > 0 && Date.now() - last < PRELOAD_GUARD_TTL_MS) return;
+      storage.setItem(PRELOAD_GUARD_KEY, String(Date.now()));
     } catch {
-      storage = null;
+      return;
     }
-    if (!storage) return;
-    const last = Number(storage.getItem(PRELOAD_GUARD_KEY) ?? 0);
-    if (Number.isFinite(last) && last > 0 && Date.now() - last < PRELOAD_GUARD_TTL_MS) return;
     event.preventDefault();
-    storage.setItem(PRELOAD_GUARD_KEY, String(Date.now()));
     win.location.reload();
   };
   win.addEventListener("vite:preloadError", handler);

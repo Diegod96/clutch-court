@@ -8,6 +8,7 @@
   --color-zinc-900: #151b24;
   --color-zinc-800: #29313d;
   --color-zinc-700: #414d5d;
+  --color-control-edge: #697d94;
   --color-zinc-500: #95a2b5;
   --color-zinc-400: #acb9ca;
   --color-zinc-300: #ccd5e1;
@@ -83,7 +84,7 @@
     @apply text-[11px] font-semibold tracking-wider text-zinc-400 uppercase;
   }
   .segmented {
-    @apply flex items-stretch gap-0.5 rounded-lg border border-zinc-700 bg-zinc-950 p-0.5;
+    @apply flex items-stretch gap-0.5 rounded-lg border border-control-edge bg-zinc-950 p-0.5;
   }
   .segment {
     @apply min-h-10 flex-auto rounded-md px-2 text-xs font-semibold text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white sm:min-h-9 sm:px-3 sm:text-[13px];
@@ -91,4 +92,14 @@
   .segment[aria-pressed="true"] {
     @apply bg-amber-400 text-zinc-950;
   }
+}
+
+
+input:not([type="checkbox"]), select {
+  border: 1px solid var(--color-control-edge);
+}
+
+@media (max-width: 24rem) {
+  .segmented { flex-wrap: wrap; }
+  .segment { min-height: 2.75rem; }
 }

@@ -71,7 +71,9 @@ export async function validatePublished(outDir: string) {
     expect(index.revision).toBe(rev);
     const files = (await readdir(join(outDir, "revisions", rev, "games"))).sort();
     expect(files).toEqual(index.games.map((g) => `${g.gameId}.json`).sort());
-    for (const g of index.games) GameBundleSchema.parse(await readJson(join(outDir, "revisions", rev, "games", `${g.gameId}.json`)));
+    for (const { gameId } of index.games) {
+      expect((await gameBundle(outDir, rev, gameId)).gameId).toBe(gameId);
+    }
     // Season artifacts: required on the active revision, optional on a legacy Slice 1 previous revision.
     const baselinesPath = join(outDir, "revisions", rev, "baselines.json");
     if (rev !== manifest.revision && !existsSync(baselinesPath)) continue;
@@ -81,7 +83,7 @@ export async function validatePublished(outDir: string) {
     expect(teamFiles).toEqual(baselines.teams.map((t) => `${t.tricode}.json`).sort());
     for (const t of baselines.teams) {
       const profile = TeamShotProfileSchema.parse(await readJson(join(outDir, "revisions", rev, "teams", `${t.tricode}.json`)));
-      expect([profile.revision, profile.tricode]).toEqual([rev, t.tricode]);
+      expect([profile.revision, profile.tricode, profile.teamId]).toEqual([rev, t.tricode, t.teamId]);
     }
   }
   return manifest;
